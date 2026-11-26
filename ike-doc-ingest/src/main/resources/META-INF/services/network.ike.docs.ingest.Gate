@@ -1,0 +1,3 @@
+network.ike.docs.ingest.FidelityGate
+network.ike.docs.ingest.DuplicatesGate
+network.ike.docs.ingest.CoverageGate
