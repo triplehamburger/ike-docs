@@ -39,6 +39,13 @@
 ///   {@link network.ike.docs.ingest.SourceKind} — keep paths inside a root,
 ///   and tell a PDF from a Word file by its bytes
 ///
+/// - {@link network.ike.docs.ingest.Gate}, {@link network.ike.docs.ingest.GateEngine}
+///   and the gates {@link network.ike.docs.ingest.FidelityGate},
+///   {@link network.ike.docs.ingest.DuplicatesGate} and
+///   {@link network.ike.docs.ingest.CoverageGate} — the checks
+///   `idoc:ingest-validate` runs by name, found by `ServiceLoader`; the
+///   duplicates gate takes further layers as {@link network.ike.docs.ingest.DuplicateCheck}
+///
 /// See IKE-Network/ike-issues#550 for the design proposal that
 /// factored this module out of `hl7-ig-corpus-example/ingest/`.
 module network.ike.docs.ingest {
@@ -48,4 +55,12 @@ module network.ike.docs.ingest {
     requires org.yaml.snakeyaml;
     requires org.apache.pdfbox;
     requires java.net.http;
+
+    uses network.ike.docs.ingest.Gate;
+    uses network.ike.docs.ingest.DuplicateCheck;
+
+    provides network.ike.docs.ingest.Gate with
+            network.ike.docs.ingest.FidelityGate,
+            network.ike.docs.ingest.DuplicatesGate,
+            network.ike.docs.ingest.CoverageGate;
 }
