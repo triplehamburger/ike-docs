@@ -123,7 +123,8 @@ existence in `ike-parent`'s `doc-pipeline` profile.
 | `idoc:ingest-split`
 | Split the single AsciiDoc file of a 510(k) decision summary, IFU or GUDID
   record into fragments with generated headers and ids, build the record as
-  an assembly, then check the fragments against the source PDF. See
+  an assembly, put the prose on semantic lines, then check the fragments
+  against the source PDF. See
   xref:ingest-split[Ingest split] below.
 
 | `idoc:adocstudio`
@@ -406,7 +407,7 @@ mvn idoc:ingest -N -Dike.ingest.source=K230440.pdf -Dike.ingest.project=../dex
 | xref:ingest-convert[`idoc:ingest-convert`]: the converter, then the fidelity check.
 
 | `split`
-| xref:ingest-split[`idoc:ingest-split`]: fragments and an assembly, then the coverage check.
+| xref:ingest-split[`idoc:ingest-split`]: fragments and an assembly, semantic line breaks, then the coverage check.
 
 | `build`
 | xref:ingest-build[`idoc:ingest-build`]: place in a DeX project, registry check, render.
@@ -418,7 +419,7 @@ is set. `ike.ingest.stages` runs some stages alone, for example
 stage's goal can also be run alone; this goal passes on the settings of all
 three. Everything is written under `ike.ingest.outputDir` (default
 `target/ingest`): the converted `K230440.adoc` and `convert.yaml`, a `fragments`
-folder with `fragments.yaml` and `coverage.yaml`, and the build stage's
+folder with `fragments.yaml`, `linebreak.yaml` and `coverage.yaml`, and the build stage's
 `placed.yaml`, `topic-registry.yaml` and Maven logs. When a project is set, the
 split stage checks fragment ids against the topics under its
 `topics/src/docs/asciidoc` folder.
@@ -531,9 +532,40 @@ fragment whose id and file name match an existing topic replaces it, and the
 report notes how many do. A root that does not exist is skipped with a note;
 set the property to blank to turn the check off.
 
+=== Line breaks
+
+A second step, `linebreak`, puts the prose of every fragment and of the
+assembly on semantic lines: one sentence or clause per line, so a later edit
+changes one line and a diff shows it. It calls the line breaker behind
+`slb:reformat` in process, with that goal's settings and defaults, so the result
+is the same as running `slb:reformat` by hand on the fragments. Only the line
+breaks inside paragraphs change; listings, tables, the header block and anchors
+stay as the splitter wrote them. An `include::` line is never resolved.
+
+[source,bash]
+----
+mvn idoc:ingest-split -Dike.fragments.source=K230440.adoc -Dike.ingest.steps=fragments,linebreak
+----
+
+The step is on by default. `-Dike.ingest.linebreak.skip=true` leaves every file
+exactly as the splitter wrote it. The other settings are those of `slb:reformat`,
+under `ike.ingest.linebreak.` : `sentencesOnly`, `clauseBreak` (default `true`),
+`clauseBreakThreshold` (`0`), `maxLineLength` (`64`), `minRemainder` (`15`),
+`minLineLength` (`10`) and `noWrap` (`false`).
+
+After the breaker runs, every file is checked against its text before the step:
+its words (runs of letters and digits, in order) must be exactly the same, and
+so must its text once every run of whitespace is read as one space. That second
+form is the one a duplicate-text check hashes, so a result does not depend on
+whether the step ran. When any file differs, no file is changed and the goal
+fails with a `linebreak-words-changed` or `linebreak-text-changed` error naming
+the file. The step writes `linebreak.yaml` beside `fragments.yaml`, with the
+settings, the number of files and the number it changed. Running it again on its
+own output changes nothing.
+
 === Coverage
 
-A second step, `coverage`, compares the words and numbers of the source PDF
+A third step, `coverage`, compares the words and numbers of the source PDF
 (`ike.ingest.source`) with the fragments, so a split that dropped sections
 fails the build instead of passing as a summary. Running page headers, footers
 and page numbers are left out of the PDF's count.
@@ -554,7 +586,8 @@ The step writes `coverage.yaml` beside `fragments.yaml` and fails when:
 
 Pages where less than 60% of the distinct words are in the fragments are
 listed as warnings, which is how a dropped section shows. `ike.ingest.steps`
-runs one step: `fragments` or `coverage`.
+runs some steps alone, from `fragments`, `linebreak` and `coverage`; they always
+run in that order.
 
 == Design rationale
 

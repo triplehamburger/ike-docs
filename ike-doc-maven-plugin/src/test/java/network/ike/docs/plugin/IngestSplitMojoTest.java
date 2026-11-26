@@ -135,14 +135,15 @@ class IngestSplitMojoTest {
     }
 
     @Test
-    void noStepsValueRunsBothStepsInOrder() throws Exception {
-        assertThat(IngestSplitMojo.stepsToRun(null)).containsExactly("fragments", "coverage");
-        assertThat(IngestSplitMojo.stepsToRun(" ")).containsExactly("fragments", "coverage");
+    void noStepsValueRunsEveryStepInOrder() throws Exception {
+        assertThat(IngestSplitMojo.stepsToRun(null)).containsExactly("fragments", "linebreak", "coverage");
+        assertThat(IngestSplitMojo.stepsToRun(" ")).containsExactly("fragments", "linebreak", "coverage");
     }
 
     @Test
     void namedStepsRunInRunOrderWhateverTheNamingOrder() throws Exception {
         assertThat(IngestSplitMojo.stepsToRun("Coverage")).isEqualTo(List.of("coverage"));
+        assertThat(IngestSplitMojo.stepsToRun("linebreak, Fragments")).containsExactly("fragments", "linebreak");
         assertThat(IngestSplitMojo.stepsToRun("coverage, fragments")).containsExactly("fragments", "coverage");
     }
 

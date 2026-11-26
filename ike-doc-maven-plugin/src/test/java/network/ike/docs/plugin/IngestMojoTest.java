@@ -434,4 +434,25 @@ class IngestMojoTest {
         assertThat(logged).noneMatch(l -> l.contains("stage split skipped"));
         assertThat(manifest()).contains("sizeLimit: '4000'");
     }
+
+    @Test
+    void theSplitStageRunsTheLineBreakStepAndRecordsItsSettingsAndASkipRerunsTheStage() throws Exception {
+        writePdf(pdf, RECORD.replace("\n\n", "\n"));
+        write(dir.resolve("out/K999999.adoc"), RECORD);
+        IngestMojo first = mojo();
+        first.stages = "split";
+        first.execute();
+        assertThat(dir.resolve("out/fragments/linebreak.yaml")).exists();
+        assertThat(manifest()).contains("linebreak.skip: 'false'").contains("linebreak.maxLineLength: '64'");
+
+        logged.clear();
+        IngestMojo skipped = mojo();
+        skipped.stages = "split";
+        skipped.linebreakSkip = true;
+        skipped.execute();
+
+        assertThat(logged).noneMatch(l -> l.contains("stage split skipped"));
+        assertThat(manifest()).contains("linebreak.skip: 'true'");
+        assertThat(dir.resolve("out/fragments/linebreak.yaml")).doesNotExist();
+    }
 }

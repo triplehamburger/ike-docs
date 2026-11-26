@@ -28,7 +28,7 @@ import java.util.TreeMap;
  * <pre>
  *   idoc:ingest
  *   ├─ convert  idoc:ingest-convert  the converter, then the fidelity check
- *   ├─ split    idoc:ingest-split    fragments and an assembly, then the coverage check
+ *   ├─ split    idoc:ingest-split    fragments and an assembly, semantic line breaks, then the coverage check
  *   └─ build    idoc:ingest-build    place in a DeX project, registry check, render
  * </pre>
  *
@@ -39,7 +39,7 @@ import java.util.TreeMap;
  *
  * <p>Everything is written under {@code ike.ingest.outputDir}: the converted
  * {@code K.adoc} and {@code convert.yaml}, the {@code fragments/} folder with
- * {@code fragments.yaml} and {@code coverage.yaml}, and the build step's
+ * {@code fragments.yaml}, {@code linebreak.yaml} and {@code coverage.yaml}, and the build step's
  * {@code placed.yaml}, {@code topic-registry.yaml} and Maven logs.
  *
  * <p>{@code ingest.yaml} in the output directory records the run: the source
@@ -136,6 +136,38 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
     /** The share of the PDF's words the fragments may lack, from 0 to 1. */
     @Parameter(property = "ike.ingest.maxMissing", defaultValue = "0.10")
     double maxMissing;
+
+    /** Leave the fragments as the splitter wrote them: skip the split stage's linebreak step. */
+    @Parameter(property = "ike.ingest.linebreak.skip", defaultValue = "false")
+    boolean linebreakSkip;
+
+    /** Linebreak: break only at sentence boundaries ({@code . ? !}). */
+    @Parameter(property = "ike.ingest.linebreak.sentencesOnly", defaultValue = "false")
+    boolean linebreakSentencesOnly;
+
+    /** Linebreak: also break at simple commas. */
+    @Parameter(property = "ike.ingest.linebreak.clauseBreak", defaultValue = "true")
+    boolean linebreakClauseBreak = true;
+
+    /** Linebreak: the line length before a simple comma breaks. */
+    @Parameter(property = "ike.ingest.linebreak.clauseBreakThreshold", defaultValue = "0")
+    int linebreakClauseBreakThreshold;
+
+    /** Linebreak: the soft-wrap limit for long lines. */
+    @Parameter(property = "ike.ingest.linebreak.maxLineLength", defaultValue = "64")
+    int linebreakMaxLineLength = 64;
+
+    /** Linebreak: the characters a soft wrap must leave on the next line. */
+    @Parameter(property = "ike.ingest.linebreak.minRemainder", defaultValue = "15")
+    int linebreakMinRemainder = 15;
+
+    /** Linebreak: lines shorter than this join the next line. */
+    @Parameter(property = "ike.ingest.linebreak.minLineLength", defaultValue = "10")
+    int linebreakMinLineLength = 10;
+
+    /** Linebreak: do not soft-wrap long lines. */
+    @Parameter(property = "ike.ingest.linebreak.noWrap", defaultValue = "false")
+    boolean linebreakNoWrap;
 
     /** Report what the build stage would place and write nothing there. */
     @Parameter(property = "ike.build.dryRun", defaultValue = "false")
@@ -322,6 +354,7 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
                 put(parameters, "sizeLimit", sizeLimit);
                 put(parameters, "split", split);
                 put(parameters, "maxMissing", maxMissing);
+                lineBreakSettings().asMap().forEach((name, value) -> put(parameters, "linebreak." + name, value));
                 put(parameters, "existingRoots", existingRoots != null ? existingRoots : project == null ? null
                         : project.getAbsoluteFile().toPath().resolve("topics/src/docs/asciidoc").toString());
             }
@@ -402,7 +435,22 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
         mojo.existingRoots = existingRoots != null ? existingRoots : project == null ? null
                 : project.getAbsoluteFile().toPath().resolve("topics/src/docs/asciidoc").toString();
         mojo.maxMissing = maxMissing;
+        mojo.linebreakSkip = linebreakSkip;
+        mojo.linebreakSentencesOnly = linebreakSentencesOnly;
+        mojo.linebreakClauseBreak = linebreakClauseBreak;
+        mojo.linebreakClauseBreakThreshold = linebreakClauseBreakThreshold;
+        mojo.linebreakMaxLineLength = linebreakMaxLineLength;
+        mojo.linebreakMinRemainder = linebreakMinRemainder;
+        mojo.linebreakMinLineLength = linebreakMinLineLength;
+        mojo.linebreakNoWrap = linebreakNoWrap;
         mojo.execute();
+    }
+
+    /** The linebreak settings as set on this goal. */
+    LineBreakSettings lineBreakSettings() {
+        return new LineBreakSettings(linebreakSkip, linebreakSentencesOnly, linebreakClauseBreak,
+                linebreakClauseBreakThreshold, linebreakMaxLineLength, linebreakMinRemainder,
+                linebreakMinLineLength, linebreakNoWrap);
     }
 
     private IngestBuildMojo build(Path fragments, Path out) throws MojoException {
