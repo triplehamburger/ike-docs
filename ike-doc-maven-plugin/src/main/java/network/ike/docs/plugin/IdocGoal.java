@@ -68,6 +68,12 @@ public enum IdocGoal implements GoalRef {
                     + "and build the record as an assembly that includes them, then check "
                     + "the fragments' words against the source PDF. Writes fragments.yaml "
                     + "and coverage.yaml; ike.ingest.steps runs one step."),
+    /** {@code idoc:ingest-validate} — check an ingested document with the gates and write one report. */
+    INGEST_VALIDATE("ingest-validate", IngestValidateMojo.class,
+            "Run the ingest gates (fidelity, duplicates, coverage, registry) over what "
+                    + "the earlier stages wrote and report each one; an error stops the "
+                    + "goal unless the gate is named in ike.validate.relax. "
+                    + "ike.validate.gates runs some alone. Writes validate.yaml."),
     /** {@code idoc:lint-packages} — lint the packages layout of a topic library (#1341). */
     LINT_PACKAGES("lint-packages", LintPackagesMojo.class,
             "Lint a topic library laid out as packages (ike.adoc.layout="

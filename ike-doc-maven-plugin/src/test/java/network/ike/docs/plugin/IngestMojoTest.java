@@ -187,14 +187,15 @@ class IngestMojoTest {
 
     @Test
     void withoutAProjectTheBuildStageIsLeftOutAndWithOneAllStagesRun() throws Exception {
-        assertThat(IngestMojo.stagesToRun(null, false)).containsExactly("convert", "split");
-        assertThat(IngestMojo.stagesToRun(" ", true)).containsExactly("convert", "split", "build");
+        assertThat(IngestMojo.stagesToRun(null, false)).containsExactly("convert", "split", "validate");
+        assertThat(IngestMojo.stagesToRun(" ", true)).containsExactly("convert", "split", "build", "validate");
     }
 
     @Test
     void namedStagesRunInRunOrderAndAnUnknownOneIsRejected() throws Exception {
         assertThat(IngestMojo.stagesToRun("Split", false)).isEqualTo(List.of("split"));
         assertThat(IngestMojo.stagesToRun("build, convert", false)).containsExactly("convert", "build");
+        assertThat(IngestMojo.stagesToRun("validate,split", false)).containsExactly("split", "validate");
         assertThatThrownBy(() -> IngestMojo.stagesToRun("render", false))
                 .isInstanceOf(MojoException.class).hasMessageContaining("convert").hasMessageContaining("render");
     }
@@ -277,6 +278,88 @@ class IngestMojoTest {
         assertThat(manifest()).contains("requireMetadata: 'true'");
         assertThat(lines.get(1)).contains("rootFile=").contains("index-dex-records.adoc");
         assertThat(lines.get(2)).contains("clean verify -pl assemblies/DeXRecord_K1 -am");
+    }
+
+    private static final String CONVERT_PASSED = "schema-version: 1\ngoal: ingest-convert\ndetails:\n  fidelity: passed\n"
+            + "sources: []\nfindings: []\nplan: []\n";
+
+    private static final String CONVERT_FAILED = CONVERT_PASSED.replace("passed", "failed");
+
+    /** The split output and the convert report a validate run reads, as the earlier stages leave them. */
+    private void splitDone(String convertReport) throws IOException {
+        writePdf(pdf, RECORD.replace("\n\n", "\n"));
+        write(dir.resolve("out/K999999.adoc"), RECORD);
+        write(dir.resolve("out/convert.yaml"), convertReport);
+    }
+
+    @Test
+    void theValidateStageRunsLastChecksTheGatesAndIsRecordedInTheManifest() throws Exception {
+        splitDone(CONVERT_PASSED);
+        IngestMojo mojo = mojo();
+        mojo.stages = "split,validate";
+
+        mojo.execute();
+
+        assertThat(dir.resolve("out/validate.yaml")).exists();
+        assertThat(manifest()).containsSubsequence("split:", "validate:", "status: OK");
+        assertThat(manifest()).contains("validate.yaml");
+    }
+
+    @Test
+    void aFailedGateStopsTheRunAtTheValidateStageAndIsRecordedAsFailed() throws Exception {
+        splitDone(CONVERT_FAILED);
+        IngestMojo mojo = mojo();
+        mojo.stages = "split,validate";
+
+        assertThatThrownBy(mojo::execute).isInstanceOf(MojoException.class)
+                .hasMessageContaining("stopped at the validate stage").hasMessageContaining("fidelity");
+
+        assertThat(manifest()).containsSubsequence("split:", "status: OK", "validate:", "status: FAILED");
+    }
+
+    @Test
+    void aRelaxedGateLetsTheRunPassAndTheManifestNamesIt() throws Exception {
+        splitDone(CONVERT_FAILED);
+        IngestMojo mojo = mojo();
+        mojo.stages = "split,validate";
+        mojo.relax = "fidelity";
+
+        mojo.execute();
+
+        assertThat(manifest()).contains("relaxed-gates:").contains("- fidelity").contains("relax: fidelity");
+    }
+
+    @Test
+    void aSecondRunSkipsTheValidateStageWhenNothingItReadsHasChanged() throws Exception {
+        splitDone(CONVERT_PASSED);
+        IngestMojo first = mojo();
+        first.stages = "split,validate";
+        first.execute();
+        logged.clear();
+
+        IngestMojo second = mojo();
+        second.stages = "split,validate";
+        second.execute();
+
+        assertThat(logged).anyMatch(l -> l.contains("stage split skipped"))
+                .anyMatch(l -> l.contains("stage validate skipped"));
+    }
+
+    @Test
+    void aChangedGateSettingRunsTheValidateStageAgain() throws Exception {
+        splitDone(CONVERT_PASSED);
+        IngestMojo first = mojo();
+        first.stages = "split,validate";
+        first.execute();
+        logged.clear();
+
+        IngestMojo second = mojo();
+        second.stages = "split,validate";
+        second.validateGates = "coverage";
+        second.execute();
+
+        assertThat(logged).noneMatch(l -> l.contains("stage validate skipped"));
+        assertThat(logged).anyMatch(l -> l.equals("idoc:ingest: stage validate"));
     }
 
     private String manifest() throws IOException {
