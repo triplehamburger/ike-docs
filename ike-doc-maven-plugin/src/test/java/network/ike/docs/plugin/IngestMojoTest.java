@@ -434,4 +434,66 @@ class IngestMojoTest {
         assertThat(logged).noneMatch(l -> l.contains("stage split skipped"));
         assertThat(manifest()).contains("sizeLimit: '4000'");
     }
+
+    private Path splitOnce() throws Exception {
+        writePdf(pdf, RECORD.replace("\n\n", "\n"));
+        write(dir.resolve("out/K999999.adoc"), RECORD);
+        IngestMojo mojo = mojo();
+        mojo.stages = "split";
+        mojo.execute();
+        return dir.resolve("out/fragments");
+    }
+
+    @Test
+    void theSplitStageRunsTheMetadataStepAndSkipsItOnAnIdenticalSecondRun() throws Exception {
+        Path fragments = splitOnce();
+        String recorded = manifest();
+
+        assertThat(fragments.resolve("metadata.yaml")).exists();
+        assertThat(fragments.resolve("metadata-work-order.yaml")).exists();
+        assertThat(recorded).contains("metadataSkip: 'false'");
+
+        logged.clear();
+        IngestMojo again = mojo();
+        again.stages = "split";
+        again.execute();
+        assertThat(logged).anyMatch(l -> l.contains("stage split skipped"));
+        assertThat(manifest()).isEqualTo(recorded);
+    }
+
+    @Test
+    void skippingTheMetadataStepRerunsTheSplitStageAndKeepsThePlaceholders() throws Exception {
+        splitOnce();
+
+        IngestMojo skipped = mojo();
+        skipped.stages = "split";
+        skipped.metadataSkip = true;
+        skipped.execute();
+
+        assertThat(logged).noneMatch(l -> l.contains("stage split skipped"));
+        assertThat(manifest()).contains("metadataSkip: 'true'");
+        assertThat(dir.resolve("out/fragments/metadata.yaml")).content().isNotEmpty();
+        try (var list = Files.list(dir.resolve("out/fragments/topics/dex"))) {
+            for (Path p : list.toList()) {
+                String text = Files.readString(p);
+                assertThat(text).contains(":topic-metadata: placeholder");
+            }
+        }
+    }
+
+    @Test
+    void anAnswersFileIsAnInputOfTheSplitStage() throws Exception {
+        splitOnce();
+        Path answers = dir.resolve("answers.yaml");
+        write(answers, "schema-version: 1\nanswers: []\n");
+
+        logged.clear();
+        IngestMojo mojo = mojo();
+        mojo.stages = "split";
+        mojo.metadataAnswers = answers.toFile();
+        mojo.execute();
+
+        assertThat(logged).noneMatch(l -> l.contains("stage split skipped"));
+        assertThat(manifest()).contains("answers.yaml");
+    }
 }
