@@ -109,7 +109,8 @@ existence in `ike-parent`'s `doc-pipeline` profile.
 
 | `idoc:ingest`
 | Ingest a source PDF: convert it, split it into fragments and, when a DeX
-  project is given, place, check and render. See xref:ingest[Ingest] below.
+  project is given, place, check and render; then check it with the gates.
+  See xref:ingest[Ingest] below.
 
 | `idoc:ingest-build`
 | Place the fragments in a DeX project, check its topic registry and render
@@ -125,6 +126,11 @@ existence in `ike-parent`'s `doc-pipeline` profile.
   record into fragments with generated headers and ids, build the record as
   an assembly, then check the fragments against the source PDF. See
   xref:ingest-split[Ingest split] below.
+
+| `idoc:ingest-validate`
+| Check an ingested document with the gates (fidelity, duplicates, coverage,
+  registry) and write one report. See xref:ingest-validate[Ingest validate]
+  below.
 
 | `idoc:adocstudio`
 | Generate Adoc Studio sidecar projects for assembly modules.
@@ -392,7 +398,7 @@ so the alias can be retired once the last one is gone.
 [[ingest]]
 == Ingest (`idoc:ingest`)
 
-`idoc:ingest` ingests a source PDF by running three stages in order from one set
+`idoc:ingest` ingests a source PDF by running four stages in order from one set
 of parameters, and stops at the first that fails.
 
 [source,bash]
@@ -412,18 +418,23 @@ mvn idoc:ingest -N -Dike.ingest.source=K230440.pdf -Dike.ingest.project=../dex
 
 | `build`
 | xref:ingest-build[`idoc:ingest-build`]: place in a DeX project, registry check, render.
+
+| `validate`
+| xref:ingest-validate[`idoc:ingest-validate`]: the gates, one report.
 |===
 
 The `build` stage runs only when `ike.ingest.project`, the DeX project folder,
-is set. `ike.ingest.stages` runs some stages alone, for example
+is set. The `validate` stage runs last and stops the run when a gate fails;
+`ike.validate.relax` turns a gate down, and `ike.validate.gates` runs some
+gates only. `ike.ingest.stages` runs some stages alone, for example
 `-Dike.ingest.stages=split` to split a file that is already converted. Each
 stage's goal can also be run alone; this goal passes on the settings of all
 three. Everything is written under `ike.ingest.outputDir` (default
 `target/ingest`): the converted `K230440.adoc` and `convert.yaml`, a `fragments`
 folder with `fragments.yaml` and `coverage.yaml`, and the build stage's
-`placed.yaml`, `topic-registry.yaml` and Maven logs. When a project is set, the
-split stage checks fragment ids against the topics under its
-`topics/src/docs/asciidoc` folder.
+`placed.yaml`, `topic-registry.yaml` and Maven logs, and the validate stage's
+`validate.yaml`. When a project is set, the split stage checks fragment ids
+against the topics under its `topics/src/docs/asciidoc` folder.
 
 [[ingest-build]]
 == Ingest build (`idoc:ingest-build`)
@@ -557,6 +568,68 @@ The step writes `coverage.yaml` beside `fragments.yaml` and fails when:
 Pages where less than 60% of the distinct words are in the fragments are
 listed as warnings, which is how a dropped section shows. `ike.ingest.steps`
 runs one step: `fragments` or `coverage`.
+
+[[ingest-validate]]
+== Ingest validate (`idoc:ingest-validate`)
+
+`idoc:ingest-validate` is the last stage of an ingestion. It runs the gates:
+named checks that read what the earlier stages wrote under `ike.ingest.outputDir`
+and stop the run on an error. It checks the files as they are now, not what a
+stage reported when it ran, so it also works as a full re-check.
+
+[source,bash]
+----
+mvn idoc:ingest-validate -N -Dike.ingest.source=K230440.pdf
+mvn idoc:ingest-validate -N -Dike.ingest.source=K230440.pdf -Dike.validate.gates=coverage
+mvn idoc:ingest-validate -N -Dike.ingest.source=K230440.pdf -Dike.validate.relax=fidelity
+----
+
+[cols="1,3"]
+|===
+| Gate | Fails when
+
+| `fidelity`
+| the fidelity result recorded in `convert.yaml` is `failed`, or there is no
+  `convert.yaml`. A check turned off in the convert stage is skipped; a result
+  that was not recorded is a warning. The gate reads the result; it does not
+  run `ike-fidelity` again.
+
+| `duplicates`
+| two fragments declare the same topic id, or an existing topic with another
+  file name already declares a fragment's id (`ike.fragments.existingRoots`
+  lists the folders; a topic with the same file name is a re-ingest and is only
+  counted). Exact-text matching is not built, and the similarity layer is an
+  empty placeholder that a later module can add to.
+
+| `coverage`
+| the fragments lack more of the PDF's words than `ike.ingest.maxMissing`
+  allows. It runs the same check as the split stage's `coverage` step, over the
+  fragments on disk, and needs `ike.ingest.source`.
+
+| `registry`
+| the project's `idoc:topic-registry` run, as a child Maven, fails, or the
+  index does not reach a topic of the record. It runs only when
+  `ike.ingest.project` is set; otherwise it is skipped.
+|===
+
+Without `ike.validate.gates` every gate runs. Every gate stops the goal on an
+error. `ike.validate.relax=fidelity,coverage` turns the named gates down: their
+errors are reported as warnings, the gate ends `RELAXED`, and the goal does not
+stop for them. A relaxed gate is named in the report and, in `idoc:ingest`, in
+the `relaxed-gates` of `ingest.yaml`, so a relaxed run is never mistaken for a
+clean one.
+
+The goal writes `validate.yaml` in the output directory: for each gate its
+outcome (`PASSED`, `FAILED`, `RELAXED` or `SKIPPED`), its details and every
+finding. It fails when a gate failed.
+
+The lint and log goals (`idoc:lint-site`, `idoc:lint-packages`,
+`idoc:scan-logs`) are not part of this goal: they read a rendered site or a
+Maven build log.
+
+Gates are found by `ServiceLoader` (`network.ike.docs.ingest.Gate`), so a module
+can add one. The registry gate needs the plugin's Maven launcher and is added
+to the engine directly.
 
 == Design rationale
 

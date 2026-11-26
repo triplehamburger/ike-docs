@@ -14,6 +14,7 @@ import org.apache.maven.api.plugin.annotations.Parameter;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,20 +23,24 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Ingest a source PDF: run the three stages in order from one set of
+ * Ingest a source PDF: run the four stages in order from one set of
  * parameters and stop at the first one that fails.
  *
  * <pre>
  *   idoc:ingest
  *   ├─ convert  idoc:ingest-convert  the converter, then the fidelity check
  *   ├─ split    idoc:ingest-split    fragments and an assembly, then the coverage check
- *   └─ build    idoc:ingest-build    place in a DeX project, registry check, render
+ *   ├─ build    idoc:ingest-build    place in a DeX project, registry check, render
+ *   └─ validate idoc:ingest-validate the gates: fidelity, duplicates, coverage, registry
  * </pre>
  *
  * <p>The {@code build} stage runs only when {@code ike.ingest.project}, the DeX
  * project folder, is set. {@code ike.ingest.stages} runs some stages alone;
  * each stage's own goal can also be run on its own and takes the settings
- * listed in its documentation, which this goal passes on.
+ * listed in its documentation, which this goal passes on. The {@code validate}
+ * stage runs last and stops the run when a gate fails, unless the gate is
+ * named in {@code ike.validate.relax}; without a project the registry gate is
+ * skipped.
  *
  * <p>Everything is written under {@code ike.ingest.outputDir}: the converted
  * {@code K.adoc} and {@code convert.yaml}, the {@code fragments/} folder with
@@ -85,9 +90,17 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
     @Parameter(property = "ike.ingest.assembly")
     String assembly;
 
-    /** The stages to run, comma-separated, from {@code convert}, {@code split} and {@code build}; unset, all that apply. */
+    /** The stages to run, comma-separated, from {@code convert}, {@code split}, {@code build} and {@code validate}; unset, all that apply. */
     @Parameter(property = "ike.ingest.stages")
     String stages;
+
+    /** The gates the validate stage runs, comma-separated; unset, all of them. */
+    @Parameter(property = "ike.validate.gates")
+    String validateGates;
+
+    /** The gates the validate stage relaxes, comma-separated: their errors become warnings and do not stop the run. */
+    @Parameter(property = "ike.validate.relax")
+    String relax;
 
     /** The converter command, run as {@code COMMAND PDF -o ADOC}. */
     @Parameter(property = "ike.convert.command", defaultValue = "ike-convert")
@@ -173,7 +186,7 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
     static final String MANIFEST = "ingest.yaml";
 
     /** The stages, in run order. */
-    static final List<String> STAGES = List.of("convert", "split", "build");
+    static final List<String> STAGES = List.of("convert", "split", "build", "validate");
 
     /** Creates this goal instance. */
     public IngestMojo() {}
@@ -226,7 +239,7 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
             throws MojoException {
         StageKey key;
         try {
-            key = keyFor(stage, out, adocFile, fragments);
+            key = keyFor(stage, manifest, out, adocFile, fragments);
             boolean never = force || dryRun && stage.equals("build");
             if (!never && manifest.canSkip(stage, key.inputs(), key.tool(), key.parameters(), key.outputRoot())) {
                 log.info("idoc:ingest: stage " + stage + " skipped: inputs, tool and parameters are unchanged "
@@ -243,6 +256,7 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
                 case "convert" -> convert(adocFile, out);
                 case "split" -> split(adocFile, fragments);
                 case "build" -> built = build(fragments, out);
+                case "validate" -> validate(adocFile, out);
                 default -> throw new MojoException("idoc:ingest: unknown stage " + stage);
             }
         } catch (MojoException e) {
@@ -262,6 +276,8 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
                     outputs.putAll(ManifestRun.hashTree(out, adocFile.toAbsolutePath().getParent().resolve("images")));
                 }
                 case "split" -> outputs.putAll(ManifestRun.hashTree(out, fragments));
+                case "validate" -> outputs.putAll(ManifestRun.hashFiles(out,
+                        List.of(out.resolve(IngestValidateMojo.REPORT))));
                 default -> outputs.putAll(ManifestRun.hashFiles(project.getAbsoluteFile().toPath(),
                         built.placedFiles));
             }
@@ -290,7 +306,8 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
     }
 
     /** The inputs, tool and parameters of a stage as they are now. */
-    private StageKey keyFor(String stage, Path out, Path adocFile, Path fragments) throws IOException {
+    private StageKey keyFor(String stage, Manifest manifest, Path out, Path adocFile, Path fragments)
+            throws IOException {
         Map<String, String> inputs = new TreeMap<>();
         Map<String, String> parameters = new TreeMap<>();
         ToolIdentity tool = null;
@@ -325,6 +342,29 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
                 put(parameters, "existingRoots", existingRoots != null ? existingRoots : project == null ? null
                         : project.getAbsoluteFile().toPath().resolve("topics/src/docs/asciidoc").toString());
             }
+            case "validate" -> {
+                inputs.putAll(ManifestRun.hashTree(out, fragments));
+                inputs.put(source.getName(), IngestHash.sha256Hex(source.toPath()));
+                Path convertReport = adocFile.toAbsolutePath().resolveSibling("convert.yaml");
+                if (Files.isRegularFile(convertReport)) {
+                    inputs.put("convert.yaml", IngestHash.sha256Hex(convertReport));
+                }
+                Manifest.Stage placed = manifest.stages().get("build");
+                if (placed != null) {
+                    placed.outputs().forEach((file, hash) -> inputs.put("placed:" + file, hash));
+                }
+                put(parameters, "gates", validateGates);
+                put(parameters, "relax", relax);
+                put(parameters, "maxMissing", maxMissing);
+                put(parameters, "existingRoots", existingRoots != null ? existingRoots : project == null ? null
+                        : project.getAbsoluteFile().toPath().resolve("topics/src/docs/asciidoc").toString());
+                put(parameters, "project", project == null ? null : project.getAbsoluteFile().toPath().toString());
+                put(parameters, "requireMetadata", requireMetadata);
+                put(parameters, "plugin", plugin);
+                put(parameters, "mavenCommand", mavenCommand);
+                put(parameters, "mavenArgs", mavenArgs);
+                relaxed = IngestValidateMojo.names(relax).stream().sorted().distinct().toList();
+            }
             default -> {
                 inputs.putAll(ManifestRun.hashTree(out, fragments));
                 outputRoot = project.getAbsoluteFile().toPath();
@@ -356,7 +396,7 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
      */
     static List<String> stagesToRun(String stages, boolean hasProject) throws MojoException {
         if (stages == null || stages.isBlank()) {
-            return hasProject ? STAGES : STAGES.subList(0, 2);
+            return hasProject ? STAGES : List.of("convert", "split", "validate");
         }
         List<String> named = new ArrayList<>();
         for (String part : stages.split(",")) {
@@ -402,6 +442,26 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
         mojo.existingRoots = existingRoots != null ? existingRoots : project == null ? null
                 : project.getAbsoluteFile().toPath().resolve("topics/src/docs/asciidoc").toString();
         mojo.maxMissing = maxMissing;
+        mojo.execute();
+    }
+
+    private void validate(Path adocFile, Path out) throws MojoException {
+        IngestValidateMojo mojo = new IngestValidateMojo();
+        mojo.log = log;
+        mojo.source = source;
+        mojo.adoc = adocFile.toFile();
+        mojo.outputDir = out.toFile();
+        mojo.gates = validateGates;
+        mojo.relax = relax;
+        mojo.maxMissing = maxMissing;
+        mojo.existingRoots = existingRoots != null ? existingRoots : project == null ? null
+                : project.getAbsoluteFile().toPath().resolve("topics/src/docs/asciidoc").toString();
+        mojo.project = project;
+        mojo.requireMetadata = requireMetadata;
+        mojo.mavenCommand = mavenCommand;
+        mojo.mavenArgs = mavenArgs;
+        mojo.plugin = plugin;
+        mojo.timeoutMinutes = timeoutMinutes;
         mojo.execute();
     }
 
