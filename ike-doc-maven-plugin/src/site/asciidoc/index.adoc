@@ -531,9 +531,51 @@ fragment whose id and file name match an existing topic replaces it, and the
 report notes how many do. A root that does not exist is skipped with a note;
 set the property to blank to turn the check off.
 
+=== Metadata
+
+The `metadata` step fills the keywords and the summary in each fragment's
+header, and changes nothing else; it checks that every body is byte for byte
+what it was. The split writes placeholders built from the heading and marks
+each header `:topic-metadata: placeholder`. The step rebuilds them by rules
+from the fragment's own text (the keywords already there plus its most
+repeated terms, up to 10; the first sentence of its first paragraph, up to 300
+characters). That is a better guess, so the marker stays and the registry keeps
+reporting it.
+
+The step also writes `metadata-work-order.yaml`, listing each fragment still
+marked with its text, its body hash and the rules for an answer. Someone (a
+person, or an AI session told to follow the work order) writes an answers
+file, and the next run reads it:
+
+[source,yaml]
+----
+schema-version: 1
+answers:
+  - id: dex-k230440-device-description
+    body-sha256: 3f2a...          # copied from the work order
+    keywords: [glucose, analyzer, electrochemical sensor]   # 3 to 10
+    summary: A glucose analyzer that uses an electrochemical sensor.
+----
+
+[source,bash]
+----
+mvn idoc:ingest-split -Dike.fragments.source=K230440.adoc -Dike.ingest.metadata.answers=answers.yaml
+----
+
+A valid answer replaces the keywords and summary and removes the marker, so the
+registry stops reporting that fragment and `ike.ingest.requireMetadata=true`
+lets it through. An answer for text that has changed (the hash differs), or
+with the wrong count or length, is ignored with a warning and the rules are
+used. An answer holding `::`, braces, angle or square brackets, a pipe, a plus,
+a backtick, a backslash or a dollar sign is an error and stops the run, because
+the renderer runs in unsafe mode and those could pull in a file or an attribute.
+Nothing here calls a model: with no answers file the output is the same every
+run. `ike.ingest.metadata.skip=true` leaves the split's placeholders as they
+were. The step writes `metadata.yaml` beside `fragments.yaml`.
+
 === Coverage
 
-A second step, `coverage`, compares the words and numbers of the source PDF
+A last step, `coverage`, compares the words and numbers of the source PDF
 (`ike.ingest.source`) with the fragments, so a split that dropped sections
 fails the build instead of passing as a summary. Running page headers, footers
 and page numbers are left out of the PDF's count.
@@ -554,7 +596,7 @@ The step writes `coverage.yaml` beside `fragments.yaml` and fails when:
 
 Pages where less than 60% of the distinct words are in the fragments are
 listed as warnings, which is how a dropped section shows. `ike.ingest.steps`
-runs one step: `fragments` or `coverage`.
+runs some steps alone: `fragments`, `metadata` or `coverage`.
 
 == Design rationale
 
