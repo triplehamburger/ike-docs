@@ -150,6 +150,14 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
     @Parameter(property = "ike.ingest.maxMissing", defaultValue = "0.10")
     double maxMissing;
 
+    /** Skip the split stage's metadata step; the fragments keep the placeholder keywords and summary. */
+    @Parameter(property = "ike.ingest.metadata.skip", defaultValue = "false")
+    boolean metadataSkip;
+
+    /** An answers file for the metadata step's work order; unset, only the rules fill the metadata. */
+    @Parameter(property = "ike.ingest.metadata.answers")
+    File metadataAnswers;
+
     /** Report what the build stage would place and write nothing there. */
     @Parameter(property = "ike.build.dryRun", defaultValue = "false")
     boolean dryRun;
@@ -339,6 +347,10 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
                 put(parameters, "sizeLimit", sizeLimit);
                 put(parameters, "split", split);
                 put(parameters, "maxMissing", maxMissing);
+                put(parameters, "metadataSkip", metadataSkip);
+                if (metadataAnswers != null && !metadataSkip) {
+                    inputs.put(metadataAnswers.getName(), IngestHash.sha256Hex(metadataAnswers.toPath()));
+                }
                 put(parameters, "existingRoots", existingRoots != null ? existingRoots : project == null ? null
                         : project.getAbsoluteFile().toPath().resolve("topics/src/docs/asciidoc").toString());
             }
@@ -442,6 +454,8 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
         mojo.existingRoots = existingRoots != null ? existingRoots : project == null ? null
                 : project.getAbsoluteFile().toPath().resolve("topics/src/docs/asciidoc").toString();
         mojo.maxMissing = maxMissing;
+        mojo.metadataSkip = metadataSkip;
+        mojo.metadataAnswers = metadataAnswers;
         mojo.execute();
     }
 
