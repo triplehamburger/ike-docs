@@ -6,11 +6,13 @@ import network.ike.docs.ingest.IngestFragments;
 import network.ike.docs.ingest.IngestMetadata;
 import network.ike.docs.ingest.IngestReport;
 import network.ike.docs.ingest.IngestYaml;
+import network.ike.docs.ingest.LineBreakStep;
 import network.ike.docs.plugin.registry.TopicHeader;
 import network.ike.docs.plugin.registry.TopicRegistry;
 import org.apache.maven.api.plugin.MojoException;
 import org.apache.maven.api.plugin.annotations.Mojo;
 import org.apache.maven.api.plugin.annotations.Parameter;
+import org.asciidoctor.Asciidoctor;
 
 import java.io.File;
 import java.io.IOException;
@@ -22,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * Split the single AsciiDoc file of a 510(k) decision summary, IFU or GUDID
@@ -59,6 +62,15 @@ import java.util.Map;
  * {@code ike.ingest.metadata.skip=true} leaves the split's placeholders as
  * they were.
  *
+ * <p>A second step, {@code linebreak}, puts the prose of each fragment and of
+ * the assembly on semantic lines (one sentence or clause per line), calling the
+ * line breaker behind {@code slb:reformat} in process with that goal's settings.
+ * It changes only where paragraph lines break. The words and the text with its
+ * whitespace read as one space are compared before and after for every file; if
+ * any file differs, no file is changed and the goal fails. The step is on by
+ * default and {@code ike.ingest.linebreak.skip=true} leaves the files as the
+ * splitter wrote them. Writes {@code linebreak.yaml}.
+ *
  * <p>A last step, {@code coverage}, then checks the fragments against the
  * source PDF ({@code ike.ingest.source}): every word and number of the PDF text
  * is counted and the words the fragments lack are reported page by page, so a
@@ -73,6 +85,7 @@ import java.util.Map;
  *
  * <pre>
  *   mvn idoc:ingest-split -Dike.fragments.source=K230440.adoc -Dike.ingest.source=K230440.pdf
+ *   mvn idoc:ingest-split -Dike.fragments.source=K230440.adoc -Dike.ingest.steps=fragments,linebreak
  *   mvn idoc:ingest-split -Dike.fragments.source=K230440.adoc -Dike.ingest.steps=fragments
  * </pre>
  *
@@ -125,7 +138,7 @@ public class IngestSplitMojo implements org.apache.maven.api.plugin.Mojo {
     @Parameter(property = "ike.ingest.source")
     File pdf;
 
-    /** The steps to run, comma-separated, from {@code fragments}, {@code metadata} and {@code coverage}; unset, all run in that order. */
+    /** The steps to run, comma-separated, from {@code fragments}, {@code metadata}, {@code linebreak} and {@code coverage}; unset, all run in that order. */
     @Parameter(property = "ike.ingest.steps")
     String steps;
 
@@ -141,8 +154,40 @@ public class IngestSplitMojo implements org.apache.maven.api.plugin.Mojo {
     @Parameter(property = "ike.ingest.maxMissing", defaultValue = "0.10")
     double maxMissing;
 
+    /** Leave the fragments as the splitter wrote them: do not run the linebreak step. */
+    @Parameter(property = "ike.ingest.linebreak.skip", defaultValue = "false")
+    boolean linebreakSkip;
+
+    /** Linebreak: break only at sentence boundaries ({@code . ? !}). */
+    @Parameter(property = "ike.ingest.linebreak.sentencesOnly", defaultValue = "false")
+    boolean linebreakSentencesOnly;
+
+    /** Linebreak: also break at simple commas. */
+    @Parameter(property = "ike.ingest.linebreak.clauseBreak", defaultValue = "true")
+    boolean linebreakClauseBreak = true;
+
+    /** Linebreak: the line length before a simple comma breaks. */
+    @Parameter(property = "ike.ingest.linebreak.clauseBreakThreshold", defaultValue = "0")
+    int linebreakClauseBreakThreshold;
+
+    /** Linebreak: the soft-wrap limit for long lines. */
+    @Parameter(property = "ike.ingest.linebreak.maxLineLength", defaultValue = "64")
+    int linebreakMaxLineLength = 64;
+
+    /** Linebreak: the characters a soft wrap must leave on the next line. */
+    @Parameter(property = "ike.ingest.linebreak.minRemainder", defaultValue = "15")
+    int linebreakMinRemainder = 15;
+
+    /** Linebreak: lines shorter than this join the next line. */
+    @Parameter(property = "ike.ingest.linebreak.minLineLength", defaultValue = "10")
+    int linebreakMinLineLength = 10;
+
+    /** Linebreak: do not soft-wrap long lines. */
+    @Parameter(property = "ike.ingest.linebreak.noWrap", defaultValue = "false")
+    boolean linebreakNoWrap;
+
     /** The steps of this goal, in run order. */
-    static final List<String> STEPS = List.of("fragments", "metadata", "coverage");
+    static final List<String> STEPS = List.of("fragments", "metadata", "linebreak", "coverage");
 
     /** The most {@code .adoc} files one existing root may hold before the check fails. */
     private static final int MAX_EXISTING_FILES = 5000;
@@ -162,6 +207,7 @@ public class IngestSplitMojo implements org.apache.maven.api.plugin.Mojo {
             switch (step) {
                 case "fragments" -> fragments();
                 case "metadata" -> metadata();
+                case "linebreak" -> linebreak();
                 case "coverage" -> coverage();
                 default -> throw new MojoException("idoc:ingest-split: unknown step " + step);
             }
@@ -280,6 +326,66 @@ public class IngestSplitMojo implements org.apache.maven.api.plugin.Mojo {
             long errors = result.report().findings().stream().filter(Finding::isError).count();
             throw new MojoException("idoc:ingest-split found " + errors + " error(s); see " + report);
         }
+    }
+
+    /** The linebreak settings as set on this goal. */
+    LineBreakSettings lineBreakSettings() {
+        return new LineBreakSettings(linebreakSkip, linebreakSentencesOnly, linebreakClauseBreak,
+                linebreakClauseBreakThreshold, linebreakMaxLineLength, linebreakMinRemainder,
+                linebreakMinLineLength, linebreakNoWrap);
+    }
+
+    private void linebreak() throws MojoException {
+        LineBreakSettings settings = lineBreakSettings();
+        Path out = outputDir.getAbsoluteFile().toPath();
+        Path report = out.resolve("linebreak.yaml");
+        if (settings.skip()) {
+            try {
+                Files.deleteIfExists(report);
+            } catch (IOException e) {
+                throw new MojoException("idoc:ingest-split could not remove the old " + report + ": "
+                        + e.getMessage(), e);
+            }
+            log.info("idoc:ingest-split: linebreak skipped (ike.ingest.linebreak.skip): the fragments stay as the "
+                    + "splitter wrote them");
+            return;
+        }
+        List<Path> files = new ArrayList<>();
+        try {
+            for (String dir : List.of("topics/dex", "assembly")) {
+                Path d = out.resolve(dir);
+                if (Files.isDirectory(d)) {
+                    try (Stream<Path> list = Files.list(d)) {
+                        list.filter(f -> f.getFileName().toString().endsWith(".adoc")).forEach(files::add);
+                    }
+                }
+            }
+        } catch (IOException e) {
+            throw new MojoException("idoc:ingest-split could not list the fragments under " + out + ": "
+                    + e.getMessage(), e);
+        }
+        if (files.isEmpty()) {
+            throw new MojoException("idoc:ingest-split: the linebreak step found no fragments under " + out
+                    + "; run the fragments step first");
+        }
+        LineBreakStep.Result result;
+        try (Asciidoctor asciidoctor = Asciidoctor.Factory.create()) {
+            var breaker = settings.breaker();
+            result = LineBreakStep.run(files, adoc -> breaker.reformat(asciidoctor, adoc).text(), settings.asMap());
+            IngestYaml.writeAtomic(report, IngestYaml.reportToYaml(result.report()));
+        } catch (IOException e) {
+            throw new MojoException("idoc:ingest-split could not run the linebreak step: " + e.getMessage(), e);
+        }
+        if (result.report().hasErrors()) {
+            for (Finding f : result.report().findings()) {
+                log.error("[" + f.check() + "] " + f.component() + ": " + f.message());
+            }
+            long errors = result.report().findings().stream().filter(Finding::isError).count();
+            throw new MojoException("idoc:ingest-split found " + errors + " error(s) in the linebreak step; see "
+                    + report);
+        }
+        log.info("idoc:ingest-split: linebreak changed " + result.changed().size() + " of " + files.size()
+                + " file(s); words and text unchanged");
     }
 
     private void coverage() throws MojoException {

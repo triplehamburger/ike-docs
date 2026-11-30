@@ -108,63 +108,63 @@ public class SemanticLineBreaker {
     private boolean dryRun = false;
     private boolean verbose = false;
 
-    // ── Configuration setters (package-private, for Mojo use) ───────────────
+    // ── Configuration setters ────────────────────────────────────────────────
 
     /**
      * Restrict breaking to sentence boundaries only.
      *
      * @param sentencesOnly true to break only at sentence ends
      */
-    void setSentencesOnly(boolean sentencesOnly) { this.sentencesOnly = sentencesOnly; }
+    public void setSentencesOnly(boolean sentencesOnly) { this.sentencesOnly = sentencesOnly; }
 
     /**
      * Enable comma clause breaks.
      *
      * @param clauseBreak true to break at comma clauses
      */
-    void setClauseBreak(boolean clauseBreak) { this.clauseBreak = clauseBreak; }
+    public void setClauseBreak(boolean clauseBreak) { this.clauseBreak = clauseBreak; }
 
     /**
      * Set the minimum line length before comma breaks are applied.
      *
      * @param clauseBreakThreshold minimum characters before a comma break
      */
-    void setClauseBreakThreshold(int clauseBreakThreshold) { this.clauseBreakThreshold = clauseBreakThreshold; }
+    public void setClauseBreakThreshold(int clauseBreakThreshold) { this.clauseBreakThreshold = clauseBreakThreshold; }
 
     /**
      * Set the soft-wrap line length limit.
      *
      * @param maxLineLength maximum characters per line (use {@code Integer.MAX_VALUE} to disable)
      */
-    void setMaxLineLength(int maxLineLength) { this.maxLineLength = maxLineLength; }
+    public void setMaxLineLength(int maxLineLength) { this.maxLineLength = maxLineLength; }
 
     /**
      * Set the minimum remainder after a soft wrap break.
      *
      * @param minRemainder minimum characters after a wrap break point
      */
-    void setMinRemainder(int minRemainder) { this.minRemainder = minRemainder; }
+    public void setMinRemainder(int minRemainder) { this.minRemainder = minRemainder; }
 
     /**
      * Set the merge threshold for short lines.
      *
      * @param minLineLength lines shorter than this are merged with the next line
      */
-    void setMinLineLength(int minLineLength) { this.minLineLength = minLineLength; }
+    public void setMinLineLength(int minLineLength) { this.minLineLength = minLineLength; }
 
     /**
      * Enable dry-run mode (print to stdout, don't modify files).
      *
      * @param dryRun true for dry-run mode
      */
-    void setDryRun(boolean dryRun) { this.dryRun = dryRun; }
+    public void setDryRun(boolean dryRun) { this.dryRun = dryRun; }
 
     /**
      * Enable verbose output showing which paragraphs are reformatted.
      *
      * @param verbose true for verbose output
      */
-    void setVerbose(boolean verbose) { this.verbose = verbose; }
+    public void setVerbose(boolean verbose) { this.verbose = verbose; }
 
     // ── Entry point ─────────────────────────────────────────────────────────────
 
@@ -289,13 +289,62 @@ public class SemanticLineBreaker {
         // rebuilt from it can never recover whether the file ended
         // in a newline. See IKE-Network/ike-issues#503.
         String rawSource = Files.readString(inPath);
+        Reformatted reformatted = reformatSource(asciidoctor, rawSource, inPath.toString(), SafeMode.SAFE);
+        int changes = reformatted.changes();
+
+        System.err.printf("%s: %d paragraph(s), reformatted %d.%n",
+                inPath.getFileName(), reformatted.paragraphs(), changes);
+
+        // ── Write output ────────────────────────────────────────────────
+        String output = reformatted.text();
+
+        if (dryRun) {
+            System.out.print(output);
+        } else if (changes > 0) {
+            Files.writeString(Path.of(outputPath), output);
+            System.err.println("  Wrote: " + outputPath);
+        }
+
+        return changes > 0 ? 1 : 0;
+    }
+
+    /**
+     * The result of reformatting one AsciiDoc source text.
+     *
+     * @param text       the reformatted text, with the source's trailing-newline state kept
+     * @param paragraphs the number of paragraph blocks found
+     * @param changes    the number of paragraph blocks whose lines changed
+     */
+    public record Reformatted(String text, int paragraphs, int changes) {
+    }
+
+    /**
+     * Reformat the paragraphs of one AsciiDoc source text and return the result
+     * without reading or writing a file. Only paragraph blocks change, and only in
+     * where their lines break; listings, tables and every other block are kept as
+     * they are. The same settings and source always give the same text.
+     * <p>
+     * The text is parsed in secure mode, so an {@code include::} line is never
+     * resolved: nothing is read but the text given, and a paragraph that an
+     * included file would add cannot be mistaken for a paragraph of this text.
+     *
+     * @param asciidoctor the AsciidoctorJ instance for AST parsing
+     * @param rawSource   the AsciiDoc source text
+     * @return the reformatted text and how many paragraphs it found and changed
+     */
+    public Reformatted reformat(Asciidoctor asciidoctor, String rawSource) {
+        return reformatSource(asciidoctor, rawSource, "<text>", SafeMode.SECURE);
+    }
+
+    private Reformatted reformatSource(Asciidoctor asciidoctor, String rawSource, String label,
+                                       SafeMode safeMode) {
         boolean hadTrailingNewline = rawSource.endsWith("\n");
         List<String> sourceLines = rawSource.lines().toList();
         String source = String.join("\n", sourceLines);
 
         Options options = Options.builder()
                 .sourcemap(true)
-                .safe(SafeMode.SAFE)
+                .safe(safeMode)
                 .build();
 
         Document doc = asciidoctor.load(source, options);
@@ -308,7 +357,7 @@ public class SemanticLineBreaker {
 
         if (verbose) {
             System.err.printf("%s: %d paragraph(s) to process.%n",
-                    inPath, paragraphRanges.size());
+                    label, paragraphRanges.size());
             for (int[] range : paragraphRanges) {
                 System.err.printf("  lines %d-%d%n", range[0] + 1, range[1] + 1);
             }
@@ -368,23 +417,11 @@ public class SemanticLineBreaker {
             }
         }
 
-        System.err.printf("%s: %d paragraph(s), reformatted %d.%n",
-                inPath.getFileName(), paragraphRanges.size(), changes);
-
-        // ── Write output ────────────────────────────────────────────────
         String output = String.join("\n", result);
         if (hadTrailingNewline) {
             output += "\n";
         }
-
-        if (dryRun) {
-            System.out.print(output);
-        } else if (changes > 0) {
-            Files.writeString(Path.of(outputPath), output);
-            System.err.println("  Wrote: " + outputPath);
-        }
-
-        return changes > 0 ? 1 : 0;
+        return new Reformatted(output, paragraphRanges.size(), changes);
     }
 
     // ── Directory Walking ────────────────────────────────────────────────────

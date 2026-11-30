@@ -194,6 +194,14 @@
             <artifactId>ike-doc-ingest</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- The semantic line breaker behind slb:reformat, called in process by
+             the linebreak step of idoc:ingest-split. Its AsciidoctorJ and JRuby
+             dependencies are the ones this plugin already has. -->
+        <dependency>
+            <groupId>network.ike.docs</groupId>
+            <artifactId>semantic-linebreak</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <!-- Shared rendering resources on the plugin classpath so
              idoc:diff can self-provision the branded prawn theme when a
              pipeline build hasn't unpacked it (ike-issues#649). -->
