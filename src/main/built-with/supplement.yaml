@@ -145,3 +145,15 @@ sections:
         role: >
           Syntax highlighter for code blocks in rendered HTML.
           Embedded in the AsciiDoc pipeline output.
+
+  - heading: Word list (bundled in ike-doc-ingest)
+    components:
+      - name: SCOWL en_US Hunspell dictionary
+        url: https://github.com/LibreOffice/dictionaries
+        license: SCOWL permissive licence (use, copy, modify, distribute; notice kept)
+        role: >
+          The offline English word list of the OCR spelling check in
+          idoc:ingest-convert. Copyright 2000-2018 Kevin Atkinson, with
+          the Ispell, Moby, 12Dicts and WordNet notices in
+          README_en_US.txt next to the data in the ike-doc-ingest jar.
+          Read at run time; nothing is fetched.
