@@ -6,7 +6,7 @@ Design notes for `idoc:ingest-split` (`IngestFragments` in this module, `IngestS
 
 The ingestion pipeline turns a source PDF into AsciiDoc fragments with as little AI as possible.
 
-1. A converter (the PDF to AsciiDoc utility in `ike-dex-docs`) writes one `.adoc` file. It reads tags or layout, falls back to Docling for scans and Word files, and rebuilds picture tables with an OCR vote. It is not repeatable and is run by hand.
+1. A converter (the PDF to AsciiDoc utility in `ike-dex-docs`) writes one `.adoc` file. It reads tags or layout, falls back to Docling for scans and Word files, and rebuilds picture tables with an OCR vote. `idoc:ingest-convert` then runs the OCR spelling check on OCR'd text (see below) before the fidelity check.
 2. `idoc:ingest-split` turns that file into fragments plus an assembly that includes them. It is a pure function of the file: the same input gives the same output, and every problem is a finding in a report.
 3. `idoc:topic-registry` then reads the generated headers.
 
@@ -39,6 +39,34 @@ The standard treats a 510(k) as one whole-document record and never includes ext
 Metadata step: `ike.ingest.metadata.skip` (default false) and `ike.ingest.metadata.answers` (an answers file); limits are 3 to 10 keywords of up to 40 characters and a one-line summary of up to 300. An answer is checked by shape (warning, rules used) and for characters that could pull in a file or attribute when rendered (error).
 
 Parameters: `ike.fragments.source`, `outputDir`, `sourceUrl`, `sectionLevel` (default 0, chosen from the headings), `documentId`, `sizeLimit` (default 5000), `split` (default true), `existingRoots` (default `src/docs/asciidoc`; blank turns the check off).
+
+## OCR spelling check and the word checks
+
+`idoc:ingest-convert` has a step, `ocrcheck`, between writing the `.adoc` and the fidelity check (`OcrCheck`, `OcrSuspects` and `WordList` in this module). It is a spelling and grammar check of OCR'd text with the same shape as the metadata step: a deterministic scan lists the suspect words with their sentences; with no answers it only writes `ocrcheck.yaml` and `ocrcheck-work-order.yaml`; a person or an AI session told to follow the work order writes an answers file; the next run validates it and applies what passes. Nothing in the build calls a model.
+
+**Decision: the fixes are made in the converted `.adoc`, in the convert stage, before the fidelity check and the split. No check has an exception.**
+
+| Check | What it compares | How a corrected word is treated |
+| --- | --- | --- |
+| Split word check (`idoc:ingest-split`) | the `.adoc` with the fragments and assembly | Unchanged and needs no exception. It reads the corrected `.adoc`, so it compares the corrected words with the fragments. |
+| Line break check | a fragment before and after reformatting | Unchanged. It runs on the fragments, after the correction. |
+| Fidelity check (`ike-fidelity`) | the PDF's words with the `.adoc` | Runs on the corrected `.adoc`. A scan has no text layer, so there is nothing to compare and a fix cannot worsen it. A text-layer PDF read with Docling or with OCR'd picture tables has text for most of the document; see the coverage guard below. |
+| Coverage check (`IngestCoverage`, the coverage gate) | the PDF's words with the fragments | Compares the PDF with the corrected text. It already refuses a scan (`coverage-needs-text`), so a corrected scan is not compared with anything. For a text-layer PDF it is kept from getting worse by the guard below. |
+| Duplicates and id checks | fragments with each other and with the project | Unchanged. |
+
+**Coverage guard.** For a PDF with a text layer, the step counts the words of the PDF and of the output (runs of letters and digits, lower case, as the split's word check counts them). For each answer it works out how many of the PDF's words (a multiset, as the coverage check counts them) would be missing from the output before and after the fix, and rejects the answer if the number rises. A fix that turns a word the PDF does not have into one it does passes; a fix that removes a word the PDF has, or adds one it lacks, is rejected with a warning and the suspect stays open. For a PDF with no text layer the guard has nothing to count and is not applied.
+
+**The record.** The corrected text replaces the `.adoc`. The converter's own output is kept beside it as `NAME.ocr.adoc`, and `ocrcheck.diff` lists every change with the lines before and after and their line numbers in both files. To undo the step, copy `NAME.ocr.adoc` over `NAME.adoc`, or run again with the step skipped (`ike.convert.ocrcheck.skip=true`). Stale `ocrcheck-work-order.yaml`, `ocrcheck.diff` and `NAME.ocr.adoc` from an earlier run are deleted at the start of each run, because a run converts again.
+
+**When it runs.** Only on OCR'd text. `OcrCheck.decide` reads three signals and the report records each: `no-text-layer` (`PdfPages.isScanned`, the classification the detect, coverage and split stages use); `converter-engine=docling` (the converter's last output line, `(N characters, ENGINE engine)`, names the engine; Docling reads scans with OCR); and `ocr-vote-comments` (the converted file holds `// OCR transcription of` comments, the converter's three-engine vote on a picture table). The first two check all prose. The third alone, on a PDF with a text layer, checks only the text inside tables. A PDF with a text layer read without OCR skips the step and `ocrcheck.yaml` says why; so does a PDF whose text layer cannot be read and that has none of the other signals.
+
+**Never changed.** A token with a digit (K-numbers, lot numbers, sizes), an acronym, a capital inside a word (`mL`, `kHz`, `iPhone`), a unit, a capitalised word inside a sentence or an unknown one at the start of a sentence (it may be a device, drug or product name), a token next to `@`, `/`, `\` or `=`, a token followed by a trademark sign, and anything in code, macros, URLs, anchors or attribute references. An answer that changes or drops one, or adds a token with a digit, a capital inside it or a unit, is rejected. Tokens that mix letters and digits (`he1p`) are reported as `ocrcheck-digit-in-word` and never listed, because a token with a digit is never changed.
+
+**Answers.** An answer names a suspect by id and by `context-sha256`, the SHA-256 of its sentence with whitespace collapsed; a stale hash or an unknown id is ignored with a warning. `action: keep` closes the suspect. `action: replace` gives a `replacement` for the suspect or, with `run`, for the suspect with up to two words either side in the same paragraph. The replacement is one line of up to 80 characters and may not differ in length from its run by more than 40 characters or in word count by more than two. A replacement with `::`, a brace, an angle or square bracket, a pipe, a backtick, a backslash or a dollar sign is an error: the run stops and nothing is written. Any other fault rejects that answer with a warning. After the answers are applied, the count of those characters in the whole file must be unchanged.
+
+**Word list.** The `en_US` Hunspell dictionary of SCOWL (Kevin Atkinson; a permissive licence that allows use, copying, modification and distribution, kept in full in `README_en_US.txt` and in `THIRD_PARTY_NOTICES.md`), expanded with its own affix rules at run time, plus `domain-words.txt` written for this project, plus the document's own words that occur three or more times, plus an optional file (`ike.convert.ocrcheck.wordlist`). The check looks for what is not a word, so case is ignored and a word in the wrong case is known.
+
+**Known gaps.** A misspelling that is another real word (`form` for `from`) and grammar beyond a doubled word are not found; the step lists only what a word list and the confusion pairs can see. An answers file is an input of the convert stage, so a new answers file runs the converter again; a faster way (apply to the kept `NAME.ocr.adoc` without converting) is not built.
 
 ## Known limits
 

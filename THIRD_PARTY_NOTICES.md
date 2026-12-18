@@ -29,3 +29,13 @@ Three layers of attribution ship with each release:
      `ike:built-with` (ike-issues#336).
 
 Issues or omissions: file at https://github.com/IKE-Network/ike-issues.
+
+## Bundled data
+
+- **SCOWL `en_US` Hunspell dictionary** (`ike-doc-ingest`, `network/ike/docs/ingest/wordlist/en_US.dic` and `.aff`):
+  the offline word list of the OCR spelling check. Copyright 2000-2018 Kevin Atkinson. Permission to use, copy,
+  modify, distribute and sell these word lists, the associated scripts, the output created from the scripts, and
+  its documentation for any purpose is granted without fee, provided the copyright notice and this permission
+  notice appear in all copies and in supporting documentation; the lists are provided "as is" without warranty.
+  The full text, with the Ispell (BSD), Moby (public domain), 12Dicts (public domain) and WordNet (Princeton)
+  notices, is in `README_en_US.txt` beside the data. Source: https://github.com/LibreOffice/dictionaries (`en/`).
