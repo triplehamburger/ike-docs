@@ -41,6 +41,16 @@ class IngestMojoTest {
                                 }
                             }
                         }
+                        case "ocr" -> {
+                            for (int i = 1; i < a.length - 1; i++) {
+                                if (a[i].equals("-o")) {
+                                    Files.writeString(Path.of(a[i + 1]), "= Title\\n\\nThe rnodel passed the test.\\n");
+                                    Files.writeString(Path.of(a[i + 1] + ".runs"), "x",
+                                            StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                                }
+                            }
+                            System.out.println("Wrote K999999.adoc (40 characters, docling engine)");
+                        }
                         case "fail" -> { System.out.println("boom: no tags"); System.exit(3); }
                         case "pass" -> System.out.println("fidelity ok");
                         default -> System.exit(9);
@@ -578,5 +588,126 @@ class IngestMojoTest {
 
         assertThat(logged).noneMatch(l -> l.contains("stage split skipped"));
         assertThat(manifest()).contains("answers.yaml");
+    }
+
+    // ---- the convert stage's OCR spelling check ----
+
+    private static final String OCR_TEXT = "= Title\n\nThe rnodel passed the test.\n";
+
+    private void writeBlankPdf(Path file) throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            doc.addPage(new PDPage());
+            doc.save(file.toFile());
+        }
+    }
+
+    private IngestMojo ocrMojo() throws IOException {
+        IngestMojo mojo = mojo();
+        mojo.stages = "convert";
+        mojo.convertCommand = tool("ocr");
+        return mojo;
+    }
+
+    private Path ocrAnswers(String name, String action, String replacement) throws IOException {
+        var scan = network.ike.docs.ingest.OcrSuspects.scan(OCR_TEXT, network.ike.docs.ingest.WordList.bundled(),
+                network.ike.docs.ingest.OcrSuspects.Mode.WHOLE_DOCUMENT);
+        var s = scan.suspects().get(0);
+        Path file = dir.resolve(name);
+        write(file, "schema-version: 1\nanswers:\n- id: " + s.id() + "\n  context-sha256: " + s.sentenceSha256()
+                + "\n  action: " + action + "\n" + (replacement == null ? "" : "  replacement: " + replacement + "\n"));
+        return file;
+    }
+
+    @Test
+    void aScannedPdfRunsTheOcrCheckAndRecordsItsFilesInTheManifest() throws Exception {
+        writeBlankPdf(pdf);
+
+        ocrMojo().execute();
+
+        assertThat(dir.resolve("out/ocrcheck.yaml")).content().contains("status: checked").contains("no-text-layer")
+                .contains("converter-engine=docling").contains("suspects: 1");
+        assertThat(dir.resolve("out/ocrcheck-work-order.yaml")).exists();
+        assertThat(dir.resolve("out/K999999.adoc")).content().isEqualTo(OCR_TEXT);
+        assertThat(dir.resolve("out/convert.yaml")).content().contains("ocrcheck: checked").contains("ocrcheck-open: 1");
+        assertThat(manifest()).contains("ocrcheck.skip: 'false'").contains("ocrcheck.version")
+                .contains("ocrcheck.yaml:").contains("ocrcheck-work-order.yaml:");
+    }
+
+    @Test
+    void aTextLayerPdfSkipsTheOcrCheckAndTheReportSaysWhy() throws Exception {
+        writePdf(pdf, "The model was tested in a small cell and then it passed the test fully.");
+        IngestMojo mojo = mojo();
+        mojo.stages = "convert";
+
+        mojo.execute();
+
+        assertThat(dir.resolve("out/ocrcheck.yaml")).content().contains("status: skipped").contains("text layer");
+        assertThat(dir.resolve("out/ocrcheck-work-order.yaml")).doesNotExist();
+        assertThat(dir.resolve("out/convert.yaml")).content().contains("ocrcheck: skipped");
+    }
+
+    @Test
+    void anAnswersFileAndTheSkipSettingAreInputsOfTheConvertStage() throws Exception {
+        writeBlankPdf(pdf);
+        ocrMojo().execute();
+        assertThat(runs()).isEqualTo(1);
+
+        logged.clear();
+        ocrMojo().execute();
+        assertThat(logged).anyMatch(l -> l.contains("stage convert skipped"));
+        assertThat(runs()).isEqualTo(1);
+
+        logged.clear();
+        IngestMojo answered = ocrMojo();
+        answered.ocrcheckAnswers = ocrAnswers("answers.yaml", "replace", "model").toFile();
+        answered.execute();
+        assertThat(logged).noneMatch(l -> l.contains("stage convert skipped"));
+        assertThat(runs()).isEqualTo(2);
+        assertThat(dir.resolve("out/K999999.adoc")).content().isEqualTo("= Title\n\nThe model passed the test.\n");
+        assertThat(dir.resolve("out/K999999.ocr.adoc")).content().isEqualTo(OCR_TEXT);
+        assertThat(dir.resolve("out/ocrcheck.diff")).content().contains("+The model passed the test.");
+        assertThat(dir.resolve("out/ocrcheck-work-order.yaml")).doesNotExist();
+        assertThat(manifest()).contains("ocrcheck-answers:answers.yaml").contains("ocrcheck.diff:")
+                .contains("K999999.ocr.adoc:");
+
+        logged.clear();
+        IngestMojo again = ocrMojo();
+        again.ocrcheckAnswers = answered.ocrcheckAnswers;
+        again.execute();
+        assertThat(logged).anyMatch(l -> l.contains("stage convert skipped"));
+        assertThat(runs()).isEqualTo(2);
+
+        logged.clear();
+        IngestMojo changed = ocrMojo();
+        changed.ocrcheckAnswers = ocrAnswers("answers.yaml", "keep", null).toFile();
+        changed.execute();
+        assertThat(logged).noneMatch(l -> l.contains("stage convert skipped"));
+        assertThat(dir.resolve("out/K999999.adoc")).content().isEqualTo(OCR_TEXT);
+        assertThat(dir.resolve("out/K999999.ocr.adoc")).doesNotExist();
+
+        logged.clear();
+        IngestMojo skipped = ocrMojo();
+        skipped.ocrcheckAnswers = changed.ocrcheckAnswers;
+        skipped.ocrcheckSkip = true;
+        skipped.execute();
+        assertThat(logged).noneMatch(l -> l.contains("stage convert skipped"));
+        assertThat(manifest()).contains("ocrcheck.skip: 'true'").doesNotContain("ocrcheck-answers:");
+        assertThat(dir.resolve("out/ocrcheck.yaml")).content().contains("status: skipped")
+                .contains("ike.convert.ocrcheck.skip");
+    }
+
+    @Test
+    void anAnswerWithMarkupStopsTheConvertStageBeforeTheFidelityCheck() throws Exception {
+        writeBlankPdf(pdf);
+        IngestMojo mojo = ocrMojo();
+        mojo.ocrcheckAnswers = ocrAnswers("bad.yaml", "replace", "'mo{x}del'").toFile();
+
+        assertThatThrownBy(mojo::execute).isInstanceOf(MojoException.class)
+                .hasMessageContaining("stopped at the convert stage");
+
+        assertThat(dir.resolve("out/K999999.adoc")).content().isEqualTo(OCR_TEXT);
+        assertThat(dir.resolve("out/convert.yaml")).content().contains("ocr-answer-unsafe")
+                .doesNotContain("fidelity: passed");
+        assertThat(manifest()).contains("status: FAILED");
     }
 }
