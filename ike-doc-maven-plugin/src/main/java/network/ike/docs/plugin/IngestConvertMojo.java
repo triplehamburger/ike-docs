@@ -4,6 +4,7 @@ import network.ike.docs.ingest.Finding;
 import network.ike.docs.ingest.IngestHash;
 import network.ike.docs.ingest.IngestReport;
 import network.ike.docs.ingest.IngestYaml;
+import network.ike.docs.ingest.OcrCheck;
 import network.ike.docs.ingest.ToolRunner;
 import org.apache.maven.api.plugin.MojoException;
 import org.apache.maven.api.plugin.annotations.Mojo;
@@ -37,6 +38,16 @@ import java.util.Map;
  * {@code ike.convert.strictFidelity=true} to make it an error. The goal fails
  * when the converter cannot be started, exits non-zero or writes no file.
  * Writes {@code convert.yaml} beside the AsciiDoc file.
+ *
+ * <p>Between the converter and the fidelity check, a spelling check runs on
+ * OCR'd text only: a PDF with no text layer, a converter run on its Docling
+ * engine, or picture tables the converter read by OCR. Without answers it only
+ * lists suspect words ({@code ocrcheck.yaml}, {@code ocrcheck-work-order.yaml});
+ * with an answers file ({@code ike.convert.ocrcheck.answers}) it applies the
+ * answers that pass validation, keeps the converter's own output as
+ * {@code NAME.ocr.adoc} and writes every change to {@code ocrcheck.diff}. A PDF
+ * with a text layer skips the check, and {@code ike.convert.ocrcheck.skip=true}
+ * skips it always.
  *
  * <p>Typical use:
  *
@@ -83,6 +94,18 @@ public class IngestConvertMojo implements org.apache.maven.api.plugin.Mojo {
     /** The minutes each command may run before it is killed. */
     @Parameter(property = "ike.convert.timeoutMinutes", defaultValue = "30")
     int timeoutMinutes;
+
+    /** Skip the OCR spelling check that runs after the converter on OCR'd text. */
+    @Parameter(property = "ike.convert.ocrcheck.skip", defaultValue = "false")
+    boolean ocrcheckSkip;
+
+    /** The answers file for the OCR check's work order; unset, the check lists suspects and changes nothing. */
+    @Parameter(property = "ike.convert.ocrcheck.answers")
+    File ocrcheckAnswers;
+
+    /** A file of extra known words for the OCR check, one per line. */
+    @Parameter(property = "ike.convert.ocrcheck.wordlist")
+    File ocrcheckWordlist;
 
     /** Creates this goal instance. */
     public IngestConvertMojo() {}
@@ -167,6 +190,10 @@ public class IngestConvertMojo implements org.apache.maven.api.plugin.Mojo {
             return;
         }
 
+        if (!ocrCheck(pdf, target, converted.output(), findings, details)) {
+            return;
+        }
+
         if (!fidelity) {
             details.put("fidelity", "skipped");
             return;
@@ -189,6 +216,33 @@ public class IngestConvertMojo implements org.apache.maven.api.plugin.Mojo {
                 ? "" : "; the AsciiDoc is kept, review the report above") + "; last output: " + tail(checked.output());
         findings.add(strictFidelity ? Finding.error("fidelity-failed", name, message)
                 : Finding.warning("fidelity-failed", name, message));
+    }
+
+    /**
+     * The OCR spelling check, after the converter and before the fidelity check. Records its outcome in
+     * {@code details} and its findings in {@code findings}.
+     *
+     * @return false when the check failed and the stage must stop
+     */
+    private boolean ocrCheck(Path pdf, Path target, String converterOutput, List<Finding> findings,
+                             Map<String, Object> details) {
+        try {
+            OcrCheck.Outcome outcome = OcrCheck.run(pdf, target, converterOutput, new OcrCheck.Settings(ocrcheckSkip,
+                    ocrcheckAnswers == null ? null : ocrcheckAnswers.getAbsoluteFile().toPath(),
+                    ocrcheckWordlist == null ? null : ocrcheckWordlist.getAbsoluteFile().toPath()));
+            details.put("ocrcheck", outcome.report().details().get("status"));
+            details.put("ocrcheck-reason", outcome.report().details().get("reason"));
+            details.put("ocrcheck-applied", outcome.applied());
+            details.put("ocrcheck-open", outcome.open());
+            details.put("ocrcheck-report", OcrCheck.REPORT);
+            details.put("adoc-sha256", IngestHash.sha256Hex(target));
+            findings.addAll(outcome.report().findings());
+            return !outcome.report().hasErrors();
+        } catch (IOException e) {
+            findings.add(Finding.error("ocrcheck-failed", target.getFileName().toString(),
+                    "the OCR check could not read or write its files: " + e.getMessage()));
+            return false;
+        }
     }
 
     /** Run a command; null, with a finding added, when it cannot be started or is interrupted. */

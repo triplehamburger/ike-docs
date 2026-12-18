@@ -59,8 +59,10 @@ public enum IdocGoal implements GoalRef {
     /** {@code idoc:ingest-convert} — convert a source PDF to one AsciiDoc file and check its fidelity. */
     INGEST_CONVERT("ingest-convert", IngestConvertMojo.class,
             "Convert a source PDF to one AsciiDoc file with the converter command, "
-                    + "then run the fidelity check against the PDF; a failed check "
-                    + "warns unless ike.convert.strictFidelity=true. Writes convert.yaml."),
+                    + "then, on OCR'd text only, run the OCR spelling check (work order and "
+                    + "answers file; ike.convert.ocrcheck.skip skips it), then run the "
+                    + "fidelity check against the PDF; a failed check warns unless "
+                    + "ike.convert.strictFidelity=true. Writes convert.yaml and ocrcheck.yaml."),
     /** {@code idoc:ingest-split} — split a converted decision summary into fragments and an assembly. */
     INGEST_SPLIT("ingest-split", IngestSplitMojo.class,
             "Split the single AsciiDoc file of a 510(k) decision summary, IFU or "

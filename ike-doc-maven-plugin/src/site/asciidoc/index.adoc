@@ -410,7 +410,7 @@ mvn idoc:ingest -N -Dike.ingest.source=K230440.pdf -Dike.ingest.project=../dex
 | Stage | Goal
 
 | `convert`
-| xref:ingest-convert[`idoc:ingest-convert`]: the converter, then the fidelity check.
+| xref:ingest-convert[`idoc:ingest-convert`]: the converter, the OCR spelling check (OCR'd text only), then the fidelity check.
 
 | `split`
 | xref:ingest-split[`idoc:ingest-split`]: fragments and an assembly, semantic line breaks, then the coverage check.
@@ -495,6 +495,61 @@ converter cannot be started, exits non-zero or writes no file. A failed
 fidelity check is a warning and the AsciiDoc is kept; set
 `ike.convert.strictFidelity=true` to make it an error, or
 `ike.convert.fidelity=false` to skip the check.
+
+=== OCR spelling check
+
+Between the converter and the fidelity check, a spelling and grammar check runs on
+OCR'd text. Nothing in the build calls a model: the goal lists the words that may
+be wrong, someone (a person, or an AI session told to follow the work order)
+answers them in a file, and the next run validates the answers and applies those
+that pass.
+
+*When it runs.* Only on OCR'd text. `ocrcheck.yaml` names the signals it used:
+
+* `no-text-layer`: the PDF has no usable text layer, by the classification the
+  split and coverage stages use (at least half of its first five pages have almost
+  no text);
+* `converter-engine=docling`: the converter's last output line names its Docling
+  engine, which reads scans with OCR; and
+* `ocr-vote-comments`: the converted file holds `// OCR transcription of` comments,
+  the converter's three-engine vote on a picture table. A PDF with a text layer
+  and only this signal has just the text inside its tables checked.
+
+A PDF with a text layer, read without OCR, skips the step; `ocrcheck.yaml` says
+`status: skipped` and why. `ike.convert.ocrcheck.skip=true` skips it always.
+
+*Suspects.* A deterministic scan lists words that are not in an offline word list
+(the SCOWL `en_US` dictionary bundled with the plugin, a short list of device and
+regulatory terms, and with `ike.convert.ocrcheck.wordlist` a file of the project's
+own words): `unknown-word`; `ocr-confusion`, a word one confusion away from a known
+one (`rn` for `m`, `vv` for `w`, `cl` for `d`, a capital `I` or `O` for `l` or `o`;
+the known words are given as hints); `broken-hyphenation`; and `repeated-word`. A
+word the document itself uses three times counts as known. Never listed and never
+changed: a token with a digit (K-numbers, lot numbers, sizes), an acronym or a
+capital inside a word (`mL`, `iPhone`), a unit, a capitalised name, and anything in
+code, macros, URLs or attribute references.
+
+*Work order and answers.* `ocrcheck-work-order.yaml` lists each open suspect with its
+id, token, sentence, `context-sha256` (the hash of the sentence) and the rules for
+an answer. The answers file (`-Dike.convert.ocrcheck.answers=PATH`) holds
+`schema-version: 1` and a list of answers: `id`, `context-sha256`, `action` (`keep`
+or `replace`) and, for `replace`, `replacement` and optionally `run`, the suspect
+with up to two words either side. An answer is ignored with a warning when its hash
+is stale or its id unknown. It is rejected with a warning, and the suspect stays
+open, when it changes a protected token, adds a token with a digit, a capital inside
+the word or a unit, goes beyond its run, overlaps another answer, is over 80
+characters, or would leave more of the PDF's words missing from the output. A
+replacement with `::`, braces, angle or square brackets, a pipe, a backtick, a
+backslash or a dollar sign is an error and stops the run with nothing written.
+
+*Outputs*, beside the AsciiDoc file: `ocrcheck.yaml`; `ocrcheck-work-order.yaml`
+when suspects remain; `ocrcheck.diff`, every change before and after with line
+numbers; and, when anything changed, `K.ocr.adoc`, the converter's own output, so
+the change can be undone. The fixes are made in the AsciiDoc file itself, before
+the fidelity check and the split, so every later word check compares the corrected
+text and needs no exception. The same input and answers give the same bytes. In
+`idoc:ingest` the answers file and the step's settings are inputs of the convert
+stage, so a new answers file runs the stage again, the converter included.
 
 [[ingest-split]]
 == Ingest split (`idoc:ingest-split`)

@@ -65,6 +65,10 @@ public final class OcrCheck {
     /// The schema version of the work order and the answers file.
     public static final int SCHEMA_VERSION = 1;
 
+    /// The version of the step's rules; it is part of the convert stage's settings in the run record, so a
+    /// change of rules runs the stage again.
+    public static final String VERSION = "1";
+
     /// The longest replacement, in characters.
     public static final int MAX_REPLACEMENT = 80;
 
@@ -100,6 +104,15 @@ public final class OcrCheck {
     /// @param applied  the number of changes made to the AsciiDoc file
     /// @param open     the number of suspects still open in the work order
     public record Outcome(IngestReport report, Decision decision, int applied, int open) {
+    }
+
+    /// The converter's own output kept beside a corrected AsciiDoc file, such as `K.ocr.adoc` for `K.adoc`.
+    ///
+    /// @param adoc the AsciiDoc file
+    /// @return the path of the kept original
+    public static Path originalOf(Path adoc) {
+        String name = adoc.getFileName().toString();
+        return adoc.toAbsolutePath().resolveSibling(name.replaceFirst("\\.[^.]*$", "") + ".ocr.adoc");
     }
 
     /// The engine a converter run reported on its last line, such as `docling`, `tagged` or `layout`.
@@ -162,7 +175,7 @@ public final class OcrCheck {
         Path dir = adoc.toAbsolutePath().getParent();
         String name = adoc.getFileName().toString();
         String stem = name.replaceFirst("\\.[^.]*$", "");
-        Path original = dir.resolve(stem + ".ocr.adoc");
+        Path original = originalOf(adoc);
         Path report = dir.resolve(REPORT);
         Path workOrder = dir.resolve(WORK_ORDER);
         Path diff = dir.resolve(DIFF);

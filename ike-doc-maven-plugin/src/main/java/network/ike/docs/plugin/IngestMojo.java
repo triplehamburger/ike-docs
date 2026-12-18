@@ -4,6 +4,7 @@ import network.ike.docs.ingest.Finding;
 import network.ike.docs.ingest.IngestHash;
 import network.ike.docs.ingest.Manifest;
 import network.ike.docs.ingest.ManifestRun;
+import network.ike.docs.ingest.OcrCheck;
 import network.ike.docs.ingest.SourceKind;
 import network.ike.docs.ingest.ToolIdentity;
 import network.ike.docs.ingest.ToolRunner;
@@ -28,7 +29,7 @@ import java.util.TreeMap;
  *
  * <pre>
  *   idoc:ingest
- *   ├─ convert  idoc:ingest-convert  the converter, then the fidelity check
+ *   ├─ convert  idoc:ingest-convert  the converter, the OCR spelling check (scans only), then the fidelity check
  *   ├─ split    idoc:ingest-split    fragments and an assembly, semantic line breaks, then the coverage check
  *   ├─ build    idoc:ingest-build    place in a DeX project, registry check, render
  *   └─ validate idoc:ingest-validate the gates: fidelity, duplicates, coverage, registry
@@ -157,6 +158,18 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
     /** An answers file for the metadata step's work order; unset, only the rules fill the metadata. */
     @Parameter(property = "ike.ingest.metadata.answers")
     File metadataAnswers;
+    /** Skip the convert stage's OCR spelling check. */
+    @Parameter(property = "ike.convert.ocrcheck.skip", defaultValue = "false")
+    boolean ocrcheckSkip;
+
+    /** An answers file for the OCR check's work order; unset, the check only lists suspect words. */
+    @Parameter(property = "ike.convert.ocrcheck.answers")
+    File ocrcheckAnswers;
+
+    /** A file of extra known words for the OCR check, one per line. */
+    @Parameter(property = "ike.convert.ocrcheck.wordlist")
+    File ocrcheckWordlist;
+
     /** Leave the fragments as the splitter wrote them: skip the split stage's linebreak step. */
     @Parameter(property = "ike.ingest.linebreak.skip", defaultValue = "false")
     boolean linebreakSkip;
@@ -311,7 +324,10 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
             Map<String, String> outputs = new TreeMap<>();
             switch (stage) {
                 case "convert" -> {
-                    outputs.putAll(ManifestRun.hashFiles(out, List.of(adocFile, out.resolve("convert.yaml"))));
+                    Path adocDir = adocFile.toAbsolutePath().getParent();
+                    outputs.putAll(ManifestRun.hashFiles(out, List.of(adocFile, out.resolve("convert.yaml"),
+                            adocDir.resolve(OcrCheck.REPORT), adocDir.resolve(OcrCheck.WORK_ORDER),
+                            adocDir.resolve(OcrCheck.DIFF), OcrCheck.originalOf(adocFile))));
                     outputs.putAll(ManifestRun.hashTree(out, adocFile.toAbsolutePath().getParent().resolve("images")));
                 }
                 case "split" -> outputs.putAll(ManifestRun.hashTree(out, fragments));
@@ -360,6 +376,18 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
                 findings.addAll(ToolTrustPolicy.tier0().decide(tool).findings());
                 put(parameters, "fidelity", fidelity);
                 put(parameters, "strictFidelity", strictFidelity);
+                put(parameters, "ocrcheck.skip", ocrcheckSkip);
+                put(parameters, "ocrcheck.version", OcrCheck.VERSION);
+                if (!ocrcheckSkip) {
+                    if (ocrcheckAnswers != null) {
+                        inputs.put("ocrcheck-answers:" + ocrcheckAnswers.getName(),
+                                IngestHash.sha256Hex(ocrcheckAnswers.toPath()));
+                    }
+                    if (ocrcheckWordlist != null) {
+                        inputs.put("ocrcheck-wordlist:" + ocrcheckWordlist.getName(),
+                                IngestHash.sha256Hex(ocrcheckWordlist.toPath()));
+                    }
+                }
                 if (fidelity) {
                     ToolIdentity check = ToolIdentity.resolve(ToolRunner.split(fidelityCommand), null, null, null);
                     findings.addAll(ToolTrustPolicy.tier0().decide(check).findings());
@@ -468,6 +496,9 @@ public class IngestMojo implements org.apache.maven.api.plugin.Mojo {
         mojo.fidelityCommand = fidelityCommand;
         mojo.fidelity = fidelity;
         mojo.strictFidelity = strictFidelity;
+        mojo.ocrcheckSkip = ocrcheckSkip;
+        mojo.ocrcheckAnswers = ocrcheckAnswers;
+        mojo.ocrcheckWordlist = ocrcheckWordlist;
         mojo.timeoutMinutes = timeoutMinutes;
         mojo.execute();
     }
