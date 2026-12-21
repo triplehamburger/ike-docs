@@ -135,15 +135,120 @@ class IngestSplitMojoTest {
     }
 
     @Test
-    void noStepsValueRunsBothStepsInOrder() throws Exception {
-        assertThat(IngestSplitMojo.stepsToRun(null)).containsExactly("fragments", "coverage");
-        assertThat(IngestSplitMojo.stepsToRun(" ")).containsExactly("fragments", "coverage");
+    void noStepsValueRunsAllStepsInOrder() throws Exception {
+        assertThat(IngestSplitMojo.stepsToRun(null)).containsExactly("fragments", "metadata", "coverage");
+        assertThat(IngestSplitMojo.stepsToRun(" ")).containsExactly("fragments", "metadata", "coverage");
     }
 
     @Test
     void namedStepsRunInRunOrderWhateverTheNamingOrder() throws Exception {
         assertThat(IngestSplitMojo.stepsToRun("Coverage")).isEqualTo(List.of("coverage"));
         assertThat(IngestSplitMojo.stepsToRun("coverage, fragments")).containsExactly("fragments", "coverage");
+        assertThat(IngestSplitMojo.stepsToRun("coverage, metadata, fragments"))
+                .containsExactly("fragments", "metadata", "coverage");
+    }
+
+    private static String body(String content) {
+        return content.substring(content.indexOf("[["));
+    }
+
+    private IngestSplitMojo withMetadata() {
+        IngestSplitMojo mojo = mojo(library.toString());
+        mojo.steps = "fragments,metadata";
+        return mojo;
+    }
+
+    @Test
+    void theMetadataStepRebuildsKeywordsAndSummaryAndKeepsTheMarker() throws Exception {
+        withMetadata().execute();
+
+        Path fragment = dir.resolve("out/topics/dex/" + first.fileName());
+        String content = Files.readString(fragment, StandardCharsets.UTF_8);
+        assertThat(content).contains(":topic-metadata: placeholder");
+        assertThat(body(content)).isEqualTo(body(first.content()));
+        assertThat(dir.resolve("out/metadata.yaml")).content().contains("rule-built").contains("metadata-placeholders");
+        assertThat(dir.resolve("out/metadata-work-order.yaml")).content()
+                .contains("metadata-work-order").contains(first.id());
+    }
+
+    @Test
+    void skippingTheMetadataStepLeavesTheSplitsPlaceholders() throws Exception {
+        IngestSplitMojo mojo = withMetadata();
+        mojo.metadataSkip = true;
+
+        mojo.execute();
+
+        assertThat(dir.resolve("out/topics/dex/" + first.fileName())).content().isEqualTo(first.content());
+        assertThat(dir.resolve("out/metadata.yaml")).doesNotExist();
+        assertThat(dir.resolve("out/metadata-work-order.yaml")).doesNotExist();
+    }
+
+    @Test
+    void aValidAnswerClearsTheMarkerForItsFragment() throws Exception {
+        withMetadata().execute();
+        String hash = network.ike.docs.ingest.IngestHash.sha256Hex(
+                body(Files.readString(dir.resolve("out/topics/dex/" + first.fileName()), StandardCharsets.UTF_8)));
+        Path answers = dir.resolve("answers.yaml");
+        Files.writeString(answers, "schema-version: 1\nanswers:\n  - id: " + first.id() + "\n    body-sha256: " + hash
+                + "\n    keywords: [background, applicant, diagnostics]\n    summary: Who applied and why.\n",
+                StandardCharsets.UTF_8);
+        IngestSplitMojo mojo = withMetadata();
+        mojo.metadataAnswers = answers.toFile();
+
+        mojo.execute();
+
+        String content = Files.readString(dir.resolve("out/topics/dex/" + first.fileName()), StandardCharsets.UTF_8);
+        assertThat(content).doesNotContain(":topic-metadata:")
+                .contains(":topic-keywords: background, applicant, diagnostics")
+                .contains(":topic-summary: Who applied and why.");
+        assertThat(body(content)).isEqualTo(body(first.content()));
+        assertThat(dir.resolve("out/metadata.yaml")).content().contains("answered: 1");
+    }
+
+    @Test
+    void anUnsafeAnswerStopsTheRunAndLeavesTheFragmentsAsSplit() throws Exception {
+        Path answers = dir.resolve("answers.yaml");
+        Files.writeString(answers, "schema-version: 1\nanswers:\n  - id: " + first.id() + "\n    body-sha256: "
+                + network.ike.docs.ingest.IngestHash.sha256Hex(body(first.content()))
+                + "\n    keywords: [one, two, three]\n    summary: \"see include::/etc/passwd[]\"\n",
+                StandardCharsets.UTF_8);
+        IngestSplitMojo mojo = withMetadata();
+        mojo.metadataAnswers = answers.toFile();
+
+        assertThatThrownBy(mojo::execute).isInstanceOf(MojoException.class).hasMessageContaining("error(s)");
+
+        assertThat(dir.resolve("out/topics/dex/" + first.fileName())).content().isEqualTo(first.content());
+        assertThat(dir.resolve("out/metadata.yaml")).content().contains("answer-unsafe");
+        assertThat(dir.resolve("out/metadata-work-order.yaml")).doesNotExist();
+    }
+
+    @Test
+    void theMetadataStepWithoutFragmentsIsAnError() {
+        IngestSplitMojo mojo = mojo(library.toString());
+        mojo.steps = "metadata";
+
+        assertThatThrownBy(mojo::execute).isInstanceOf(MojoException.class).hasMessageContaining("error(s)");
+        assertThat(dir.resolve("out/metadata.yaml")).content().contains("metadata-no-fragments");
+    }
+
+    @Test
+    void theWorkOrderIsRemovedOnceNoFragmentIsMarked() throws Exception {
+        withMetadata().execute();
+        Path order = dir.resolve("out/metadata-work-order.yaml");
+        assertThat(order).exists();
+        withMetadata().execute();
+        assertThat(order).exists();
+        IngestSplitMojo mojo = mojo(library.toString());
+        mojo.steps = "fragments";
+        mojo.execute();
+        for (Path p : Files.list(dir.resolve("out/topics/dex")).toList()) {
+            Files.writeString(p, Files.readString(p, StandardCharsets.UTF_8).replace(":topic-metadata: placeholder\n",
+                    ""), StandardCharsets.UTF_8);
+        }
+        mojo.steps = "metadata";
+        mojo.execute();
+
+        assertThat(order).doesNotExist();
     }
 
     @Test

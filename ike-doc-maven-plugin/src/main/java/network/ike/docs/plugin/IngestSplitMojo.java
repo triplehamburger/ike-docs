@@ -3,6 +3,7 @@ package network.ike.docs.plugin;
 import network.ike.docs.ingest.Finding;
 import network.ike.docs.ingest.IngestCoverage;
 import network.ike.docs.ingest.IngestFragments;
+import network.ike.docs.ingest.IngestMetadata;
 import network.ike.docs.ingest.IngestReport;
 import network.ike.docs.ingest.IngestYaml;
 import network.ike.docs.plugin.registry.TopicHeader;
@@ -45,7 +46,20 @@ import java.util.Map;
  * existing topic replaces it and is noted; a fragment whose id is declared by
  * a differently named file is an error and nothing is written.
  *
- * <p>A second step, {@code coverage}, then checks the fragments against the
+ * <p>The {@code metadata} step then fills the keywords and the summary in each
+ * fragment's header and never touches a body. With no answers it rebuilds
+ * them from the fragment's own text by rules, and the fragment keeps
+ * {@code :topic-metadata: placeholder}. It also writes
+ * {@code metadata-work-order.yaml}, which lists each fragment still marked
+ * with its text; a validated answers file
+ * ({@code ike.ingest.metadata.answers}) replaces the keywords and summary of
+ * the fragments it covers and removes their marker. An answer that is stale
+ * or the wrong shape falls back to the rules with a warning; one that holds
+ * markup that could pull in a file or an attribute is an error.
+ * {@code ike.ingest.metadata.skip=true} leaves the split's placeholders as
+ * they were.
+ *
+ * <p>A last step, {@code coverage}, then checks the fragments against the
  * source PDF ({@code ike.ingest.source}): every word and number of the PDF text
  * is counted and the words the fragments lack are reported page by page, so a
  * dropped section shows as a run of weak pages. The goal fails when the
@@ -111,16 +125,24 @@ public class IngestSplitMojo implements org.apache.maven.api.plugin.Mojo {
     @Parameter(property = "ike.ingest.source")
     File pdf;
 
-    /** The steps to run, comma-separated, from {@code fragments} and {@code coverage}; unset, both run in that order. */
+    /** The steps to run, comma-separated, from {@code fragments}, {@code metadata} and {@code coverage}; unset, all run in that order. */
     @Parameter(property = "ike.ingest.steps")
     String steps;
+
+    /** Skip the metadata step: the fragments keep the placeholder keywords and summary the split wrote. */
+    @Parameter(property = "ike.ingest.metadata.skip", defaultValue = "false")
+    boolean metadataSkip;
+
+    /** An answers file for the metadata step's work order; unset, only the rules fill the metadata. */
+    @Parameter(property = "ike.ingest.metadata.answers")
+    File metadataAnswers;
 
     /** The share of the PDF's words the fragments may lack, from 0 to 1. */
     @Parameter(property = "ike.ingest.maxMissing", defaultValue = "0.10")
     double maxMissing;
 
     /** The steps of this goal, in run order. */
-    static final List<String> STEPS = List.of("fragments", "coverage");
+    static final List<String> STEPS = List.of("fragments", "metadata", "coverage");
 
     /** The most {@code .adoc} files one existing root may hold before the check fails. */
     private static final int MAX_EXISTING_FILES = 5000;
@@ -139,6 +161,7 @@ public class IngestSplitMojo implements org.apache.maven.api.plugin.Mojo {
             log.info("idoc:ingest-split: step " + step);
             switch (step) {
                 case "fragments" -> fragments();
+                case "metadata" -> metadata();
                 case "coverage" -> coverage();
                 default -> throw new MojoException("idoc:ingest-split: unknown step " + step);
             }
@@ -192,6 +215,58 @@ public class IngestSplitMojo implements org.apache.maven.api.plugin.Mojo {
         if (!result.report().hasErrors()) {
             log.info("idoc:ingest-split: " + result.fragments().size() + " fragments and " + result.assemblyName()
                     + " written under " + out);
+        }
+        for (Finding f : result.report().findings()) {
+            String line = "[" + f.check() + "] " + f.component() + ": " + f.message();
+            switch (f.severity()) {
+                case ERROR -> log.error(line);
+                case WARNING -> log.warn(line);
+                case INFO -> log.info(line);
+            }
+        }
+        if (result.report().hasErrors()) {
+            long errors = result.report().findings().stream().filter(Finding::isError).count();
+            throw new MojoException("idoc:ingest-split found " + errors + " error(s); see " + report);
+        }
+    }
+
+    /**
+     * Fill the keywords and summary of the fragments the split wrote; see
+     * {@link IngestMetadata}. Writes {@code metadata.yaml} and, while any
+     * fragment still carries the placeholder marker,
+     * {@code metadata-work-order.yaml}.
+     */
+    private void metadata() throws MojoException {
+        if (metadataSkip) {
+            log.info("idoc:ingest-split: metadata step skipped (ike.ingest.metadata.skip); the fragments keep "
+                    + "their placeholder keywords and summary");
+            return;
+        }
+        Path out = outputDir.getAbsoluteFile().toPath();
+        Path topics = out.resolve("topics").resolve("dex");
+        Path report = out.resolve("metadata.yaml");
+        Path workOrder = out.resolve("metadata-work-order.yaml");
+        IngestMetadata.Result result = IngestMetadata.run(topics,
+                metadataAnswers == null ? null : metadataAnswers.getAbsoluteFile().toPath());
+        try {
+            for (Map.Entry<String, String> e : result.contents().entrySet()) {
+                IngestYaml.writeAtomic(topics.resolve(e.getKey()), e.getValue());
+            }
+            IngestYaml.writeAtomic(report, IngestYaml.reportToYaml(result.report()));
+            if (result.workOrderYaml() != null) {
+                IngestYaml.writeAtomic(workOrder, result.workOrderYaml());
+            } else if (!result.report().hasErrors()) {
+                Files.deleteIfExists(workOrder);
+            }
+        } catch (IOException e) {
+            throw new MojoException("idoc:ingest-split could not write its metadata output under " + out + ": "
+                    + e.getMessage(), e);
+        }
+        var details = result.report().details();
+        if (details.containsKey("answered")) {
+            log.info("idoc:ingest-split: metadata: " + details.get("answered") + " fragment(s) answered, "
+                    + details.get("rule-built") + " rule-built and still marked placeholder"
+                    + (result.workOrderYaml() != null ? "; work order in " + workOrder : ""));
         }
         for (Finding f : result.report().findings()) {
             String line = "[" + f.check() + "] " + f.component() + ": " + f.message();

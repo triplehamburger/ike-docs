@@ -33,10 +33,10 @@ import java.util.regex.Pattern;
 /// between it and its first part; every other word lives in a fragment.
 ///
 /// The summary, keywords and index terms are placeholders built from the
-/// heading; who writes the real ones is not decided. Each header says so with
-/// `:topic-metadata: placeholder`, which the registry reports as a finding
-/// (an error when the registry is told metadata is required) until whoever
-/// writes the real text removes the line.
+/// heading. Each header says so with `:topic-metadata: placeholder`, which the
+/// registry reports as a finding (an error when the registry is told metadata
+/// is required) until a validated answer removes the line; {@link IngestMetadata}
+/// is the step that rebuilds the keywords and summary and applies answers.
 ///
 /// Nothing here throws for bad input; every problem is a {@link Finding}, and
 /// when any is an error no fragment is returned.
