@@ -537,7 +537,8 @@ class IngestMojoTest {
         String recorded = manifest();
 
         assertThat(fragments.resolve("metadata.yaml")).exists();
-        assertThat(fragments.resolve("metadata-work-order.yaml")).exists();
+        // The analysis fills every fragment and clears its marker, so no work order is written.
+        assertThat(fragments.resolve("metadata-work-order.yaml")).doesNotExist();
         assertThat(recorded).contains("metadataSkip: 'false'");
 
         logged.clear();

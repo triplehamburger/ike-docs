@@ -27,7 +27,8 @@ import java.util.stream.Stream;
 /// - **Lucene.** Each fragment is scored with the extractive-summary library's Lucene analysis: the most
 ///   salient sentences become the summary and the fragment's own salient terms its keywords. This is
 ///   deterministic — the same text always scores the same — and runs before the rules, so the rules only
-///   back up a fragment the analysis could not score.
+///   back up a fragment the analysis could not score. A fragment the analysis scored counts as filled: its
+///   metadata came from its own text, so the marker is removed and it stays out of the work order.
 /// - **Rules.** With no answer for a fragment and nothing for the analysis to score, the keywords and the
 ///   summary are rebuilt from the fragment's own text: the keywords already in the header, then its most
 ///   repeated terms, up to {@value #MAX_KEYWORDS}; the summary is the first sentence of its first paragraph,
@@ -137,10 +138,13 @@ public final class IngestMetadata {
                     "no fragments to fill; run the fragments step first"));
         }
         Map<String, Answer> byId = new LinkedHashMap<>();
-        if (answers != null && findings.isEmpty()) {
+        // The answers file is a dictionary that may not exist yet on a first run; a missing file is not an
+        // error, the rules and the analysis fill the metadata on their own.
+        if (answers != null && findings.isEmpty() && Files.isRegularFile(answers)) {
             readAnswers(answers, byId, findings, sources);
         }
         int answered = 0;
+        int byLucene = 0;
         int byRules = 0;
         int real = 0;
         int rejected = 0;
@@ -177,6 +181,7 @@ public final class IngestMetadata {
             List<String> keywords = null;
             String summary = null;
             boolean fromAnswer = false;
+            boolean scored = false;
             if (answer != null) {
                 used.add(id);
                 if (!answer.bodySha256().equalsIgnoreCase(hash)) {
@@ -201,11 +206,19 @@ public final class IngestMetadata {
             }
             if (!fromAnswer) {
                 // The Lucene analysis first: it quotes the fragment's own most salient sentences, so it is
-                // the better guess. The rules only back up a fragment the analysis could not score.
-                ExtractiveSummary.DocumentExtraction scored = scoreFragment(file);
-                if (scored != null && !scored.summary().isBlank()) {
-                    keywords = fitKeywords(scored.topics(), attribute(parts.header(), "topic-keywords"));
-                    summary = fitSummary(scored.summary());
+                // the better guess. Its output counts as filled only when it passes the same checks an
+                // answer must; the rules back up a fragment the analysis could not fill.
+                ExtractiveSummary.DocumentExtraction analysis = scoreFragment(file);
+                if (analysis != null && !analysis.summary().isBlank()) {
+                    List<String> fittedKeywords =
+                            fitKeywords(analysis.topics(), attribute(parts.header(), "topic-keywords"));
+                    String fittedSummary = fitSummary(analysis.summary());
+                    Check fitted = check(fittedKeywords, fittedSummary);
+                    if (fitted.unsafe() == null && fitted.shape().isEmpty()) {
+                        keywords = fittedKeywords;
+                        summary = fittedSummary;
+                        scored = true;
+                    }
                 }
                 if (keywords == null || summary == null) {
                     if (keywords == null) {
@@ -226,12 +239,13 @@ public final class IngestMetadata {
                 }
             }
             Check own = check(keywords, summary);
-            if (own.unsafe() != null || !own.shape().isEmpty() && fromAnswer) {
+            if (own.unsafe() != null || !own.shape().isEmpty() && (fromAnswer || scored)) {
                 findings.add(Finding.error("metadata-invalid", id, own.unsafe() != null ? own.unsafe()
                         : String.join("; ", own.shape())));
                 continue;
             }
-            String rewritten = rewrite(parts, keywords, summary, fromAnswer);
+            // The analysis quotes the fragment's own text and passed the checks, so the marker goes.
+            String rewritten = rewrite(parts, keywords, summary, fromAnswer || scored);
             Parts after = split(rewritten);
             if (after == null || !after.body().equals(parts.body())) {
                 findings.add(Finding.error("metadata-body-changed", id,
@@ -241,6 +255,8 @@ public final class IngestMetadata {
             contents.put(name, rewritten);
             if (fromAnswer) {
                 answered++;
+            } else if (scored) {
+                byLucene++;
             } else {
                 byRules++;
                 order.add(workOrderEntry(id, name, parts, hash, keywords, summary));
@@ -259,6 +275,7 @@ public final class IngestMetadata {
         }
         details.put("fragments", files.size());
         details.put("answered", answered);
+        details.put("lucene", byLucene);
         details.put("rule-built", byRules);
         details.put("already-filled", real);
         details.put("answers-supplied", byId.size());

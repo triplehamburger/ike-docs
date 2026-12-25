@@ -159,16 +159,17 @@ class IngestSplitMojoTest {
     }
 
     @Test
-    void theMetadataStepRebuildsKeywordsAndSummaryAndKeepsTheMarker() throws Exception {
+    void theMetadataStepFillsTheHeaderAndClearsTheMarker() throws Exception {
         withMetadata().execute();
 
         Path fragment = dir.resolve("out/topics/dex/" + first.fileName());
         String content = Files.readString(fragment, StandardCharsets.UTF_8);
-        assertThat(content).contains(":topic-metadata: placeholder");
+        // The analysis filled the header from the fragment's own text, so the marker is gone.
+        assertThat(content).doesNotContain(":topic-metadata:");
         assertThat(body(content)).isEqualTo(body(first.content()));
-        assertThat(dir.resolve("out/metadata.yaml")).content().contains("rule-built").contains("metadata-placeholders");
-        assertThat(dir.resolve("out/metadata-work-order.yaml")).content()
-                .contains("metadata-work-order").contains(first.id());
+        assertThat(dir.resolve("out/metadata.yaml")).content().contains("lucene: 2").contains("rule-built: 0");
+        // Every fragment scored, so there is no work order.
+        assertThat(dir.resolve("out/metadata-work-order.yaml")).doesNotExist();
     }
 
     @Test
@@ -233,11 +234,12 @@ class IngestSplitMojoTest {
 
     @Test
     void theWorkOrderIsRemovedOnceNoFragmentIsMarked() throws Exception {
+        // The analysis fills every fragment and clears its marker, so no work order is ever written.
         withMetadata().execute();
         Path order = dir.resolve("out/metadata-work-order.yaml");
-        assertThat(order).exists();
+        assertThat(order).doesNotExist();
         withMetadata().execute();
-        assertThat(order).exists();
+        assertThat(order).doesNotExist();
         IngestSplitMojo mojo = mojo(library.toString());
         mojo.steps = "fragments";
         mojo.execute();

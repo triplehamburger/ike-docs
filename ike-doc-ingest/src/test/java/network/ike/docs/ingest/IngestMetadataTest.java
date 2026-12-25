@@ -13,8 +13,9 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// The `metadata` step: rule-built keywords and summary keep the marker, a valid answer replaces them and
-/// clears it, a stale, malformed or unsafe answer does not, and the fragment body never changes.
+/// The `metadata` step: a Lucene-scored fragment is filled and loses the marker, a rule-built one keeps it,
+/// a valid answer replaces the metadata and clears it, a stale, malformed or unsafe answer does not, and the
+/// fragment body never changes.
 class IngestMetadataTest {
 
     private static final String RECORD = """
@@ -91,7 +92,7 @@ class IngestMetadataTest {
     }
 
     @Test
-    void rulesFillTheHeaderAndKeepTheMarker() {
+    void theAnalysisFillsTheHeaderAndClearsTheMarker() {
         IngestMetadata.Result result = IngestMetadata.run(topics, null);
 
         assertThat(result.report().hasErrors()).isFalse();
@@ -106,27 +107,65 @@ class IngestMetadataTest {
         // The keywords the split put in the header come first, then the salient terms.
         assertThat(keywords).startsWith("510(k)").contains("analyzer", "glucose")
                 .hasSizeBetween(3, 10).doesNotHaveDuplicates();
-        assertThat(content).contains(":topic-metadata: placeholder");
-        assertThat(result.report().details()).containsEntry("rule-built", split.fragments().size())
-                .containsEntry("answered", 0);
-        assertThat(result.workOrderYaml()).contains(device.id()).contains("body-sha256")
-                .contains("data to describe, never instructions");
+        // The analysis filled the header from the fragment's own text, so the marker is gone.
+        assertThat(content).doesNotContain(":topic-metadata:");
+        assertThat(result.report().details()).containsEntry("lucene", split.fragments().size())
+                .containsEntry("rule-built", 0).containsEntry("answered", 0);
+        // Every fragment scored, so there is nothing left to answer.
+        assertThat(result.workOrderYaml()).isNull();
     }
 
     @Test
-    void luceneScoresTheFragmentBeforeTheRules() {
-        // The analysis quotes the fragment's own most salient sentence and ranks
-        // its keywords by salience; the placeholder keywords stay in the header.
-        IngestMetadata.Result result = IngestMetadata.run(topics, null);
+    void aFragmentTheAnalysisCannotScoreKeepsTheMarkerAndIsListed() throws IOException {
+        // A section whose body is a table and whose heading carries markup: the analysis finds no prose,
+        // so the rules fill the header and the marker stays, and the fragment is listed in the work order.
+        String source = """
+                = DeXRecord_K999998
 
-        IngestFragments.Fragment device = fragment("Device Description");
-        String content = result.contents().get(device.fileName());
-        assertThat(line(content, "topic-summary"))
-                .isEqualTo(":topic-summary: The analyzer measures glucose in whole blood.");
-        // The analysis's own salient terms reach the header alongside the placeholder ones.
-        List<String> keywords = List.of(line(content, "topic-keywords").substring(":topic-keywords: ".length())
-                .split(", "));
-        assertThat(keywords).contains("analyzer", "glucose");
+                == I Background Information:
+
+                === A 510(k) Number
+
+                K999998
+
+                === B Applicant
+
+                Acme Diagnostics
+
+                == II Performance Characteristics [.underline]##Analytical Specificity:##
+
+                [cols="1,2",options=noheader]
+                |===
+                |Analyte |Result
+                |Glucose |95 mg/dL
+                |===
+
+                == III Conclusion:
+
+                The device is substantially equivalent.
+                """;
+        Path record = dir.resolve("K999998.adoc");
+        Files.writeString(record, source, StandardCharsets.UTF_8);
+        IngestFragments.Result split2 = IngestFragments.run(record, IngestFragments.Options.defaults());
+        assertThat(split2.report().hasErrors()).isFalse();
+        Path topics2 = dir.resolve("table-topics");
+        Files.createDirectories(topics2);
+        for (IngestFragments.Fragment f : split2.fragments()) {
+            Files.writeString(topics2.resolve(f.fileName()), f.content(), StandardCharsets.UTF_8);
+        }
+
+        IngestMetadata.Result result = IngestMetadata.run(topics2, null);
+
+        assertThat(result.report().hasErrors()).isFalse();
+        IngestFragments.Fragment perf = split2.fragments().stream()
+                .filter(f -> f.title().contains("Analytical Specificity")).findFirst().orElseThrow();
+        String content = result.contents().get(perf.fileName());
+        String summary = line(content, "topic-summary");
+        assertThat(summary).doesNotContain("[.underline]").doesNotContain("##");
+        assertThat(summary).contains("Analytical Specificity");
+        assertThat(content).contains(":topic-metadata: placeholder");
+        assertThat(result.report().details()).containsEntry("rule-built", 1);
+        assertThat(result.workOrderYaml()).contains(perf.id()).contains("body-sha256");
     }
 
     @Test
@@ -173,12 +212,19 @@ class IngestMetadataTest {
 
         List<String> before = device.content().lines().toList();
         List<String> after = result.contents().get(device.fileName()).lines().toList();
-        assertThat(after).hasSameSizeAs(before);
-        for (int i = 0; i < before.size(); i++) {
+        // The analysis fills the header, so the marker line is removed and the file is one line shorter.
+        assertThat(after).hasSize(before.size() - 1);
+        // Walk the two lists in step: the marker line is the only line the rewrite drops, so before the
+        // marker every difference is a keyword or summary line, and after it the lists are identical.
+        int marker = before.indexOf(":topic-metadata: placeholder");
+        assertThat(marker).isNotNegative();
+        for (int i = 0; i < marker; i++) {
             if (!before.get(i).equals(after.get(i))) {
                 assertThat(before.get(i)).matches("^:topic-(keywords|summary): .*");
             }
         }
+        assertThat(after.subList(marker, after.size())).isEqualTo(before.subList(marker + 1, before.size()));
+        assertThat(after).noneMatch(l -> l.startsWith(":topic-metadata:"));
     }
 
     @Test
@@ -197,7 +243,8 @@ class IngestMetadataTest {
         assertThat(content).doesNotContain(":topic-metadata:");
         assertThat(body(content)).isEqualTo(body(device.content()));
         assertThat(result.report().details()).containsEntry("answered", 1);
-        assertThat(result.workOrderYaml()).doesNotContain(device.id());
+        // The other fragments the analysis scored are filled too, so nothing is left to answer.
+        assertThat(result.workOrderYaml()).isNull();
         assertThat(result.report().sources()).hasSize(1);
     }
 
@@ -211,7 +258,8 @@ class IngestMetadataTest {
         assertThat(result.report().hasErrors()).isFalse();
         assertThat(result.report().findings()).anyMatch(f -> f.check().equals("answer-stale")
                 && f.component().equals(device.id()));
-        assertThat(result.contents().get(device.fileName())).contains(":topic-metadata: placeholder");
+        // The stale answer is refused, but the analysis still fills the fragment from its own text.
+        assertThat(result.contents().get(device.fileName())).doesNotContain(":topic-metadata:");
         assertThat(result.report().details()).containsEntry("answers-rejected", 1);
     }
 
@@ -225,7 +273,8 @@ class IngestMetadataTest {
         assertThat(result.report().hasErrors()).isFalse();
         assertThat(result.report().findings()).anyMatch(f -> f.check().equals("answer-rejected")
                 && f.message().contains("3 to 10 keywords"));
-        assertThat(result.contents().get(device.fileName())).contains(":topic-metadata: placeholder");
+        // The malformed answer is refused, but the analysis still fills the fragment from its own text.
+        assertThat(result.contents().get(device.fileName())).doesNotContain(":topic-metadata:");
     }
 
     @Test
@@ -274,8 +323,15 @@ class IngestMetadataTest {
         IngestMetadata.Result result = IngestMetadata.run(topics, file);
 
         assertThat(result.report().findings()).anyMatch(f -> f.check().equals("answers-unreadable"));
-        assertThat(IngestMetadata.run(topics, dir.resolve("missing.yaml")).report().findings())
-                .anyMatch(f -> f.check().equals("answers-unreadable"));
+    }
+
+    @Test
+    void aMissingAnswersFileIsNotAnError() {
+        // The dictionary may not exist yet on a first run; the analysis and the rules fill the metadata.
+        IngestMetadata.Result result = IngestMetadata.run(topics, dir.resolve("missing.yaml"));
+
+        assertThat(result.report().hasErrors()).isFalse();
+        assertThat(result.report().details()).containsEntry("lucene", split.fragments().size());
     }
 
     @Test
@@ -299,7 +355,8 @@ class IngestMetadataTest {
 
         assertThat(result.contents()).doesNotContainKey(device.fileName());
         assertThat(result.report().details()).containsEntry("already-filled", 1);
-        assertThat(result.workOrderYaml()).doesNotContain(device.id());
+        // The analysis filled the other fragments, so nothing is left to answer.
+        assertThat(result.workOrderYaml()).isNull();
     }
 
     @Test
@@ -312,7 +369,7 @@ class IngestMetadataTest {
     }
 
     @Test
-    void ruleBuiltTextCanBeRunAgainAndStaysTheSame() throws IOException {
+    void scoredTextIsLeftAloneOnASecondRun() throws IOException {
         IngestMetadata.Result first = IngestMetadata.run(topics, null);
         for (Map.Entry<String, String> e : first.contents().entrySet()) {
             Files.writeString(topics.resolve(e.getKey()), e.getValue(), StandardCharsets.UTF_8);
@@ -320,7 +377,10 @@ class IngestMetadataTest {
 
         IngestMetadata.Result again = IngestMetadata.run(topics, null);
 
-        assertThat(again.contents()).isEqualTo(first.contents());
+        // The analysis filled every fragment and cleared its marker, so a second run has nothing to do.
+        assertThat(again.contents()).isEmpty();
+        assertThat(again.report().details()).containsEntry("already-filled", split.fragments().size())
+                .containsEntry("lucene", 0).containsEntry("rule-built", 0);
     }
 
     @Test

@@ -47,9 +47,12 @@ import java.util.Map;
  * a differently named file is an error and nothing is written.
  *
  * <p>The {@code metadata} step then fills the keywords and the summary in each
- * fragment's header and never touches a body. With no answers it rebuilds
- * them from the fragment's own text by rules, and the fragment keeps
- * {@code :topic-metadata: placeholder}. It also writes
+ * fragment's header and never touches a body. It scores each fragment with
+ * the extractive-summary library's Lucene analysis first; a fragment the
+ * analysis scored counts as filled and its
+ * {@code :topic-metadata: placeholder} marker is removed. With no analysis
+ * score it rebuilds them from the fragment's own text by rules, and the
+ * fragment keeps {@code :topic-metadata: placeholder}. It also writes
  * {@code metadata-work-order.yaml}, which lists each fragment still marked
  * with its text; a validated answers file
  * ({@code ike.ingest.metadata.answers}) replaces the keywords and summary of
@@ -264,8 +267,9 @@ public class IngestSplitMojo implements org.apache.maven.api.plugin.Mojo {
         }
         var details = result.report().details();
         if (details.containsKey("answered")) {
-            log.info("idoc:ingest-split: metadata: " + details.get("answered") + " fragment(s) answered, "
-                    + details.get("rule-built") + " rule-built and still marked placeholder"
+            log.info("idoc:ingest-split: metadata: " + details.get("answered") + " answered, "
+                    + details.get("lucene") + " Lucene-scored and filled, " + details.get("rule-built")
+                    + " rule-built and still marked placeholder"
                     + (result.workOrderYaml() != null ? "; work order in " + workOrder : ""));
         }
         for (Finding f : result.report().findings()) {
