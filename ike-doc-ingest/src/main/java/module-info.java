@@ -44,7 +44,9 @@
 ///   {@link network.ike.docs.ingest.DuplicatesGate} and
 ///   {@link network.ike.docs.ingest.CoverageGate} — the checks
 ///   `idoc:ingest-validate` runs by name, found by `ServiceLoader`; the
-///   duplicates gate takes further layers as {@link network.ike.docs.ingest.DuplicateCheck}
+///   duplicates gate takes further layers as {@link network.ike.docs.ingest.DuplicateCheck},
+///   and its similarity layer is {@link network.ike.docs.ingest.SimilarityCheck},
+///   which scores fragment text with the extractive-summary library
 ///
 /// See IKE-Network/ike-issues#550 for the design proposal that
 /// factored this module out of `hl7-ig-corpus-example/ingest/`.
@@ -55,6 +57,9 @@ module network.ike.docs.ingest {
     requires org.yaml.snakeyaml;
     requires org.apache.pdfbox;
     requires java.net.http;
+    requires network.ike.komet.summary;
+    requires org.apache.lucene.core;
+    requires org.apache.lucene.analysis.common;
 
     uses network.ike.docs.ingest.Gate;
     uses network.ike.docs.ingest.DuplicateCheck;

@@ -78,6 +78,23 @@
             <version>3.0.8</version>
         </dependency>
 
+        <!-- Extractive Lucene analysis for the metadata step and the
+             duplicates gate's similarity layer. The library ships its own
+             sentence scoring; this module only calls it. Pinned: the
+             library's own managed set (komet-bom) is not imported here. -->
+        <dependency>
+            <groupId>network.ike.komet</groupId>
+            <artifactId>extractive-summary-plugin</artifactId>
+            <version>9-SNAPSHOT</version>
+        </dependency>
+
+        <!-- Lucene itself, at the version the library is built against. -->
+        <dependency>
+            <groupId>org.apache.lucene</groupId>
+            <artifactId>lucene-analysis-common</artifactId>
+            <version>10.5.1</version>
+        </dependency>
+
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

@@ -102,6 +102,10 @@ class IngestValidateMojoTest {
 
     @BeforeEach
     void setUp() throws IOException {
+        // The child Maven records its real working directory, which on macOS
+        // resolves /var to /private/var; the temp dir is resolved the same way
+        // so the recorded line and the expected one agree.
+        dir = dir.toRealPath();
         pdf = dir.resolve("K1.pdf");
         writePdf(pdf, BODY + "\n" + BODY.replace("one", "two"));
         write(dir.resolve("out/fragments/topics/dex/k1-one.adoc"),

@@ -1,5 +1,7 @@
 package network.ike.docs.ingest;
 
+import network.ike.komet.summary.ExtractiveSummary;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -19,14 +21,18 @@ import java.util.stream.Stream;
 /// fragment, and nothing else.
 ///
 /// The split writes every header with placeholder keywords and summary built from the heading, and marks it
-/// `:topic-metadata: placeholder`. This step improves them in two ways, and neither can change a word of a
+/// `:topic-metadata: placeholder`. This step improves them in three ways, and none can change a word of a
 /// fragment body (the step checks that it did not):
 ///
-/// - **Rules.** With no answer for a fragment, the keywords and the summary are rebuilt from the fragment's own
-///   text: the keywords already in the header, then its most repeated terms, up to
-///   {@value #MAX_KEYWORDS}; the summary is the first sentence of its first paragraph, up to
-///   {@value #MAX_SUMMARY} characters. The result is better than the placeholder but still a guess, so the
-///   marker stays and the registry keeps reporting it.
+/// - **Lucene.** Each fragment is scored with the extractive-summary library's Lucene analysis: the most
+///   salient sentences become the summary and the fragment's own salient terms its keywords. This is
+///   deterministic — the same text always scores the same — and runs before the rules, so the rules only
+///   back up a fragment the analysis could not score.
+/// - **Rules.** With no answer for a fragment and nothing for the analysis to score, the keywords and the
+///   summary are rebuilt from the fragment's own text: the keywords already in the header, then its most
+///   repeated terms, up to {@value #MAX_KEYWORDS}; the summary is the first sentence of its first paragraph,
+///   up to {@value #MAX_SUMMARY} characters. The result is better than the placeholder but still a guess, so
+///   the marker stays and the registry keeps reporting it.
 /// - **A work order.** Every fragment that still carries the marker is listed, with its text, in a work-order
 ///   YAML file that someone (a person, or an AI session told to follow its instructions) answers in an answers
 ///   file. An answer is matched to its fragment by id and by the SHA-256 of the fragment body, so an answer for
@@ -194,10 +200,29 @@ public final class IngestMetadata {
                 }
             }
             if (!fromAnswer) {
-                keywords = ruleKeywords(parts);
-                summary = ruleSummary(parts);
+                // The Lucene analysis first: it quotes the fragment's own most salient sentences, so it is
+                // the better guess. The rules only back up a fragment the analysis could not score.
+                ExtractiveSummary.DocumentExtraction scored = scoreFragment(file);
+                if (scored != null && !scored.summary().isBlank()) {
+                    keywords = fitKeywords(scored.topics(), attribute(parts.header(), "topic-keywords"));
+                    summary = fitSummary(scored.summary());
+                }
+                if (keywords == null || summary == null) {
+                    if (keywords == null) {
+                        keywords = ruleKeywords(parts);
+                    }
+                    if (summary == null) {
+                        summary = ruleSummary(parts);
+                    }
+                }
                 if (summary == null) {
-                    summary = attribute(parts.header(), "topic-summary");
+                    // Neither the analysis nor the rules found prose, so the header's placeholder stands in.
+                    // It was built from the heading and can carry the heading's inline markup, which the
+                    // safety check refuses, so the markup is stripped first; if the result is still unsafe
+                    // the placeholder is kept as the split wrote it and the check below decides.
+                    String placeholder = attribute(parts.header(), "topic-summary");
+                    String stripped = stripMarkup(placeholder);
+                    summary = unsafeReason(stripped, "") == null ? stripped : placeholder;
                 }
             }
             Check own = check(keywords, summary);
@@ -241,6 +266,71 @@ public final class IngestMetadata {
         IngestReport report = new IngestReport(GOAL, sources, details, findings, List.of());
         boolean failed = report.hasErrors();
         return new Result(report, failed ? Map.of() : contents, failed || order.isEmpty() ? null : workOrder(order));
+    }
+
+    /// Score one fragment with the extractive-summary library's Lucene analysis.
+    ///
+    /// <p>The library indexes the file and ranks its sentences by the salience of their terms across the
+    /// corpus; with a single file as the corpus, the most salient sentence is the summary and the document's
+    /// own salient terms are the keywords. A fragment the analysis cannot read, or that holds no prose to
+    /// score, yields null and the caller falls back to the rules. The analysis is deterministic: the same
+    /// text always scores the same.
+    ///
+    /// @param file the fragment file
+    /// @return the extraction, or null when the fragment could not be scored
+    static ExtractiveSummary.DocumentExtraction scoreFragment(Path file) {
+        try {
+            ExtractiveSummary.DocumentExtraction extraction = new ExtractiveSummary().scoreDocument(file, 0);
+            return extraction == null || extraction.summary() == null || extraction.summary().isBlank()
+                    ? null : extraction;
+        } catch (IOException | RuntimeException e) {
+            // An unreadable or unscorable fragment is not a failure of the step; the rules take it.
+            return null;
+        }
+    }
+
+    /// The keywords for a header from the analysis's topics, fitted to the keyword rules: the terms already
+    /// in the header come first, then the salient terms, bounded to the count and length limits, with the
+    /// unsafe and the repeated dropped. Null when nothing survives, so the rules can have a turn.
+    static List<String> fitKeywords(List<String> topics, String existing) {
+        Set<String> out = new LinkedHashSet<>();
+        if (existing != null) {
+            for (String k : existing.split(",")) {
+                String keyword = k.strip().toLowerCase(Locale.ROOT);
+                if (!keyword.isEmpty() && keyword.length() <= MAX_KEYWORD_LENGTH
+                        && unsafeReason(keyword, "") == null) {
+                    out.add(keyword);
+                }
+            }
+        }
+        if (topics != null) {
+            for (String topic : topics) {
+                if (out.size() >= MAX_KEYWORDS) {
+                    break;
+                }
+                String keyword = topic == null ? "" : topic.strip().toLowerCase(Locale.ROOT);
+                if (!keyword.isEmpty() && keyword.length() <= MAX_KEYWORD_LENGTH
+                        && !keyword.contains(",") && unsafeReason(keyword, "") == null
+                        && !CONTROL.matcher(keyword).find()) {
+                    out.add(keyword);
+                }
+            }
+        }
+        return out.isEmpty() ? null : new ArrayList<>(out);
+    }
+
+    /// The summary for a header from the analysis's top sentence, fitted to the summary rules: one line,
+    /// within the length limit, safe for a header. Null when nothing survives, so the rules can have a turn.
+    static String fitSummary(String summary) {
+        if (summary == null) {
+            return null;
+        }
+        String oneLine = summary.replaceAll("\\s+", " ").strip();
+        if (oneLine.isEmpty() || oneLine.length() > MAX_SUMMARY || unsafeReason(oneLine, "") != null
+                || CONTROL.matcher(oneLine).find()) {
+            return null;
+        }
+        return oneLine;
     }
 
     /// Check keywords and a summary the way an answer is checked.
@@ -374,6 +464,30 @@ public final class IngestMetadata {
     private static String plain(String text) {
         return text.replace("((", "").replace("))", "").replaceAll("[*_`#\\[\\]{}<>|+\\\\$]", "")
                 .replace("::", ":").replaceAll("\\s+", " ").strip();
+    }
+
+    /// Remove the inline markup a heading can carry, so text built from a heading cannot be mistaken for a
+    /// directive, an attribute reference or a passthrough macro. Unlike {@link #plain} this keeps the words
+    /// whole: it drops only the markup characters and the spans they wrap, and leaves the rest as written.
+    /// The last step removes every character the safety check refuses, so the result is always safe.
+    private static String stripMarkup(String text) {
+        if (text == null) {
+            return null;
+        }
+        String out = text;
+        // A role or column spec and the text a passthrough or quote wraps: [.underline]##text##, pass:[x],
+        // <<anchor>>, {attr}, +inline+, `code`. Drop the marker and, for the paired forms, the span too.
+        out = out.replaceAll("(?s)\\[(\\.[^\\]]*|[^\\]]*)\\](##?)(.*?)\\2", "$3");
+        out = out.replaceAll("(?s)\\[(\\.[^\\]]*|[^\\]]*)\\]", "");
+        out = out.replaceAll("(?s)<<(?:[^>|]*\\|)?[^>]*>>", "");
+        out = out.replaceAll("(?s)\\{([^{}]*)\\}", "");
+        out = out.replaceAll("(?s)\\+([^+]*?)\\+", "$1");
+        out = out.replaceAll("(?s)`([^`]*)`", "$1");
+        // Anything the safety check still refuses (a stray bracket, pipe, plus, backslash, dollar, or a
+        // double colon) is removed character by character; a lone colon is left, it is harmless.
+        out = out.replaceAll("::", ":");
+        out = out.replaceAll("[{}<>\\[\\]|+`\\\\$]", "");
+        return out.replaceAll("\\s+", " ").strip();
     }
 
     private static List<String> ruleKeywords(Parts parts) {

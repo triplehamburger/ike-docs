@@ -109,7 +109,7 @@ class IngestGatesTest {
         fragment("b.adoc", "dex-k1-b");
         GateResult r = new DuplicatesGate().run(context(null, Map.of()));
         assertThat(r.hasErrors()).isFalse();
-        assertThat(r.details().get("layers")).isEqualTo(List.of("ids", "similarity (placeholder)"));
+        assertThat(r.details().get("layers")).isEqualTo(List.of("ids", "similarity"));
     }
 
     @Test
@@ -174,13 +174,73 @@ class IngestGatesTest {
         };
         GateResult r = new DuplicatesGate(List.of(new SimilarityCheck(), extra, new IdCheck()))
                 .run(context(null, Map.of()));
-        assertThat(r.details().get("layers")).isEqualTo(List.of("ids", "exact-text", "similarity (placeholder)"));
+        assertThat(r.details().get("layers")).isEqualTo(List.of("ids", "exact-text", "similarity"));
         assertThat(checks(r)).isEqualTo("ERROR:duplicate-text");
     }
 
     @Test
-    void similarity_isAnEmptyPlaceholder() {
-        assertThat(new SimilarityCheck().check(new DuplicateCheck.Input(dir, List.of()))).isEmpty();
+    void similarity_nearIdenticalBodiesAreReported() throws IOException {
+        Path topics = Files.createDirectories(dir.resolve("fragments/topics/dex"));
+        String body = "The analyzer measures glucose in whole blood using an electrochemical sensor. "
+                + "The sensor is calibrated against a glucose standard before every analyzer run. "
+                + "Calibration results are recorded for each analyzer run of the device.";
+        Files.writeString(topics.resolve("a.adoc"), "[[dex-k1-a]]\n= A\n\n" + body + "\n", StandardCharsets.UTF_8);
+        Files.writeString(topics.resolve("b.adoc"), "[[dex-k1-b]]\n= B\n\n" + body + "\n", StandardCharsets.UTF_8);
+        List<Finding> findings = new SimilarityCheck()
+                .check(new DuplicateCheck.Input(dir.resolve("fragments/topics"), List.of()));
+        assertThat(findings).anyMatch(f -> f.check().equals("duplicate-similarity")
+                && f.component().equals("b.adoc"));
+    }
+
+    @Test
+    void similarity_distinctBodiesPass() throws IOException {
+        Path topics = Files.createDirectories(dir.resolve("fragments/topics/dex"));
+        Files.writeString(topics.resolve("a.adoc"), "[[dex-k1-a]]\n= A\n\n"
+                + "The analyzer measures glucose in whole blood using an electrochemical sensor. "
+                + "The sensor is calibrated against a glucose standard before every analyzer run.\n",
+                StandardCharsets.UTF_8);
+        Files.writeString(topics.resolve("b.adoc"), "[[dex-k1-b]]\n= B\n\n"
+                + "A court trial is a judicial proceeding before a judge. The court hears evidence "
+                + "and reaches a verdict. Litigation in the court follows procedural rules.\n",
+                StandardCharsets.UTF_8);
+        assertThat(new SimilarityCheck()
+                .check(new DuplicateCheck.Input(dir.resolve("fragments/topics"), List.of()))).isEmpty();
+    }
+
+    @Test
+    void similarity_aShortTopicInsideALongOneIsNotADuplicate() throws IOException {
+        Path topics = Files.createDirectories(dir.resolve("fragments/topics/dex"));
+        // A short topic whose every word occurs in a long one: under the old
+        // smaller-set share it scored 100% and warned; the Jaccard share of
+        // all distinct words is far below the threshold.
+        String shortBody = "The analyzer measures glucose in whole blood using an electrochemical sensor. "
+                + "The sensor is calibrated against a glucose standard before every analyzer run.";
+        String longBody = shortBody + " "
+                + "Calibration results are recorded for each analyzer run of the device. "
+                + "The device is substantially equivalent to the predicate device. "
+                + "The applicant is Acme Diagnostics of Cambridge. "
+                + "The 510(k) number is K999999 and the decision summary is published.";
+        Files.writeString(topics.resolve("a-short.adoc"), "[[dex-k1-a]]\n= A\n\n" + shortBody + "\n",
+                StandardCharsets.UTF_8);
+        Files.writeString(topics.resolve("b-long.adoc"), "[[dex-k1-b]]\n= B\n\n" + longBody + "\n",
+                StandardCharsets.UTF_8);
+        assertThat(new SimilarityCheck()
+                .check(new DuplicateCheck.Input(dir.resolve("fragments/topics"), List.of()))).isEmpty();
+    }
+
+    @Test
+    void similarity_aFragmentWithTooLittleTextIsNotCompared() throws IOException {
+        Path topics = Files.createDirectories(dir.resolve("fragments/topics/dex"));
+        Files.writeString(topics.resolve("a.adoc"), "[[dex-k1-a]]\n= A\n\nShort.\n", StandardCharsets.UTF_8);
+        Files.writeString(topics.resolve("b.adoc"), "[[dex-k1-b]]\n= B\n\nShort.\n", StandardCharsets.UTF_8);
+        assertThat(new SimilarityCheck()
+                .check(new DuplicateCheck.Input(dir.resolve("fragments/topics"), List.of()))).isEmpty();
+    }
+
+    @Test
+    void similarity_aMissingFolderYieldsNothing() throws IOException {
+        assertThat(new SimilarityCheck()
+                .check(new DuplicateCheck.Input(dir.resolve("nope"), List.of()))).isEmpty();
     }
 
     // ---- coverage -------------------------------------------------------

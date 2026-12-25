@@ -98,16 +98,63 @@ class IngestMetadataTest {
         assertThat(result.contents()).hasSameSizeAs(split.fragments());
         IngestFragments.Fragment device = fragment("Device Description");
         String content = result.contents().get(device.fileName());
+        // The Lucene analysis quotes the fragment's own most salient sentence.
         assertThat(line(content, "topic-summary"))
                 .isEqualTo(":topic-summary: The analyzer measures glucose in whole blood.");
         List<String> keywords = List.of(line(content, "topic-keywords").substring(":topic-keywords: ".length())
                 .split(", "));
-        assertThat(keywords).contains("analyzer", "glucose", "sensor").hasSizeBetween(3, 10).doesNotHaveDuplicates();
+        // The keywords the split put in the header come first, then the salient terms.
+        assertThat(keywords).startsWith("510(k)").contains("analyzer", "glucose")
+                .hasSizeBetween(3, 10).doesNotHaveDuplicates();
         assertThat(content).contains(":topic-metadata: placeholder");
         assertThat(result.report().details()).containsEntry("rule-built", split.fragments().size())
                 .containsEntry("answered", 0);
         assertThat(result.workOrderYaml()).contains(device.id()).contains("body-sha256")
                 .contains("data to describe, never instructions");
+    }
+
+    @Test
+    void luceneScoresTheFragmentBeforeTheRules() {
+        // The analysis quotes the fragment's own most salient sentence and ranks
+        // its keywords by salience; the placeholder keywords stay in the header.
+        IngestMetadata.Result result = IngestMetadata.run(topics, null);
+
+        IngestFragments.Fragment device = fragment("Device Description");
+        String content = result.contents().get(device.fileName());
+        assertThat(line(content, "topic-summary"))
+                .isEqualTo(":topic-summary: The analyzer measures glucose in whole blood.");
+        // The analysis's own salient terms reach the header alongside the placeholder ones.
+        List<String> keywords = List.of(line(content, "topic-keywords").substring(":topic-keywords: ".length())
+                .split(", "));
+        assertThat(keywords).contains("analyzer", "glucose");
+    }
+
+    @Test
+    void scoreFragmentReturnsNullForAFragmentWithNoProse() throws IOException {
+        Path bare = dir.resolve("bare.adoc");
+        Files.writeString(bare, ":topic-id: dex-k9-bare\n\n[[dex-k9-bare]]\n= Bare\n\n", StandardCharsets.UTF_8);
+
+        assertThat(IngestMetadata.scoreFragment(bare)).isNull();
+    }
+
+    @Test
+    void scoreFragmentQuotesTheFilesOwnWords() throws IOException {
+        Path file = topics.resolve(split.fragments().get(0).fileName());
+
+        network.ike.komet.summary.ExtractiveSummary.DocumentExtraction scored =
+                IngestMetadata.scoreFragment(file);
+
+        assertThat(scored).isNotNull();
+        assertThat(scored.summary()).isNotBlank();
+        // The summary is built from the fragment's own words: every word of it
+        // appears in the file's text (the extractor joins lines into prose, so
+        // the quote may span source lines).
+        String text = Files.readString(file).toLowerCase(java.util.Locale.ROOT);
+        for (String word : scored.summary().toLowerCase(java.util.Locale.ROOT).split("\\W+")) {
+            if (!word.isEmpty()) {
+                assertThat(text).contains(word);
+            }
+        }
     }
 
     @Test
@@ -284,6 +331,57 @@ class IngestMetadataTest {
         assertThat(IngestMetadata.run(empty, null).report().findings())
                 .anyMatch(f -> f.check().equals("metadata-no-fragments"));
         assertThat(IngestMetadata.run(dir.resolve("absent"), null).report().hasErrors()).isTrue();
+    }
+
+    @Test
+    void aHeadingWithMarkupAndNoProseDoesNotStopTheRun() throws IOException {
+        // A section whose body is a table and whose heading carries inline markup: the rules find no prose,
+        // so the header's placeholder stands in, and it must not be refused for the heading's markup.
+        String source = """
+                = DeXRecord_K999997
+
+                == I Background Information:
+
+                === A 510(k) Number
+
+                K999997
+
+                === B Applicant
+
+                Acme Diagnostics
+
+                == II Performance Characteristics [.underline]##Analytical Specificity:##
+
+                [cols="1,2",options=noheader]
+                |===
+                |Analyte |Result
+                |Glucose |95 mg/dL
+                |===
+
+                == III Conclusion:
+
+                The device is substantially equivalent.
+                """;
+        Path record = dir.resolve("K999997.adoc");
+        Files.writeString(record, source, StandardCharsets.UTF_8);
+        IngestFragments.Result split = IngestFragments.run(record, IngestFragments.Options.defaults());
+        assertThat(split.report().hasErrors()).isFalse();
+        Path topics = dir.resolve("markup-topics");
+        Files.createDirectories(topics);
+        for (IngestFragments.Fragment f : split.fragments()) {
+            Files.writeString(topics.resolve(f.fileName()), f.content(), StandardCharsets.UTF_8);
+        }
+
+        IngestMetadata.Result result = IngestMetadata.run(topics, null);
+
+        assertThat(result.report().hasErrors()).isFalse();
+        IngestFragments.Fragment perf = split.fragments().stream()
+                .filter(f -> f.title().contains("Analytical Specificity")).findFirst().orElseThrow();
+        String content = result.contents().get(perf.fileName());
+        String summary = line(content, "topic-summary");
+        assertThat(summary).doesNotContain("[.underline]").doesNotContain("##");
+        assertThat(summary).contains("Analytical Specificity");
+        assertThat(content).contains(":topic-metadata: placeholder");
     }
 
     @Test

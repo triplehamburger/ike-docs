@@ -240,20 +240,29 @@
                     <goalPrefix>idoc</goalPrefix>
                 </configuration>
                 <dependencies>
+                    <!-- ASM 9.11 reads Java 27 class files (major version 71),
+                         which the extractive-summary library dependency ships.
+                         The root's ${asm.version} (9.9) stops at Java 26 and
+                         fails the descriptor goal on them. -->
                     <dependency>
                         <groupId>org.ow2.asm</groupId>
                         <artifactId>asm</artifactId>
-                        <version>${asm.version}</version>
+                        <version>9.11</version>
                     </dependency>
                     <dependency>
                         <groupId>org.ow2.asm</groupId>
                         <artifactId>asm-tree</artifactId>
-                        <version>${asm.version}</version>
+                        <version>9.11</version>
                     </dependency>
                     <dependency>
                         <groupId>org.ow2.asm</groupId>
                         <artifactId>asm-commons</artifactId>
-                        <version>${asm.version}</version>
+                        <version>9.11</version>
+                    </dependency>
+                    <dependency>
+                        <groupId>org.ow2.asm</groupId>
+                        <artifactId>asm-util</artifactId>
+                        <version>9.11</version>
                     </dependency>
                 </dependencies>
             </plugin>

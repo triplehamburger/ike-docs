@@ -158,6 +158,10 @@ class IngestMojoTest {
 
     @BeforeEach
     void setUp() throws IOException {
+        // The child Maven records its real working directory, which on macOS
+        // resolves /var to /private/var; the temp dir is resolved the same way
+        // so the recorded line and the expected one agree.
+        dir = dir.toRealPath();
         pdf = dir.resolve("K999999.pdf");
         Files.write(pdf, "%PDF-1.4\n".getBytes(StandardCharsets.ISO_8859_1));
         java = "\"" + Path.of(System.getProperty("java.home"), "bin", "java") + "\"";

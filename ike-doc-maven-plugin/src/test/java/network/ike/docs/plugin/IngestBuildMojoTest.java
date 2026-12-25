@@ -60,6 +60,10 @@ class IngestBuildMojoTest {
 
     @BeforeEach
     void setUp() throws IOException {
+        // The child Maven records its real working directory, which on macOS
+        // resolves /var to /private/var; the temp dir is resolved the same way
+        // so the recorded line and the expected one agree.
+        dir = dir.toRealPath();
         fragments = dir.resolve("frag");
         project = dir.resolve("project");
         write(fragments.resolve("fragments.yaml"), "schema-version: 1\ngoal: ingest-split\nfindings: []\n");
