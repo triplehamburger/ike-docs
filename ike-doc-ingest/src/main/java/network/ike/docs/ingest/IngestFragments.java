@@ -32,6 +32,12 @@ import java.util.regex.Pattern;
 /// A heading that is split keeps its place in the assembly, with any text
 /// between it and its first part; every other word lives in a fragment.
 ///
+/// No fragment has an empty body. A heading, or a numbered item, with nothing
+/// under it stays in the assembly and gets no fragment. Where the headings
+/// carry printed labels, an unlabelled heading with nothing under it is a
+/// paragraph the converter took for a heading, and becomes text of the
+/// section before it.
+///
 /// The summary, keywords and index terms are placeholders built from the
 /// heading. Each header says so with `:topic-metadata: placeholder`, which the
 /// registry reports as a finding (an error when the registry is told metadata
@@ -186,9 +192,9 @@ public final class IngestFragments {
             return failed(sources, details, findings);
         }
 
-        String[] rawLines = text.split("\n", -1);
-        for (int i = 0; i < rawLines.length; i++) {
-            Matcher directive = DIRECTIVE.matcher(rawLines[i]);
+        List<String> rawLines = foldText(List.of(text.split("\n", -1)), name, findings);
+        for (int i = 0; i < rawLines.size(); i++) {
+            Matcher directive = DIRECTIVE.matcher(rawLines.get(i));
             if (directive.find()) {
                 findings.add(Finding.error("unsafe-directive", name + " line " + (i + 1),
                         "the line starts with the AsciiDoc directive " + directive.group(1) + ":: which the "
@@ -200,7 +206,7 @@ public final class IngestFragments {
             return failed(sources, details, findings);
         }
 
-        List<String> lines = relevel(List.of(rawLines), name, findings);
+        List<String> lines = relevel(rawLines, name, findings);
         List<Heading> headings = headings(lines);
         final int chosen = options.sectionLevel() == AUTO_SECTION_LEVEL ? autoLevel(headings)
                 : options.sectionLevel();
@@ -235,7 +241,7 @@ public final class IngestFragments {
             return failed(sources, details, findings);
         }
 
-        Doc doc = identify(text, headings, options, name, findings);
+        Doc doc = identify(String.join("\n", lines), headings, options, name, findings);
         if (doc == null) {
             return failed(sources, details, findings);
         }
@@ -249,8 +255,15 @@ public final class IngestFragments {
         for (int i = 0; i < sections.size(); i++) {
             ownWords += planner.section(i, sections.get(i));
         }
+        if (drafts.isEmpty() && findings.stream().noneMatch(Finding::isError)) {
+            findings.add(Finding.error("no-text", name, "the document has headings but no text under any of them"));
+        }
         if (findings.stream().anyMatch(Finding::isError)) {
             return failed(sources, details, findings);
+        }
+        if (!planner.bare.isEmpty()) {
+            findings.add(Finding.info("heading-without-text", name, planner.bare.size() + " heading(s) have nothing "
+                    + "under them; they stay in the assembly and get no fragment: " + String.join(" | ", planner.bare)));
         }
 
         long fragmentWords = 0;
@@ -337,6 +350,8 @@ public final class IngestFragments {
         private final String source;
         private final Map<String, String> seen = new HashMap<>();
         long attrWords;
+        /// The headings and numbered items kept in the assembly because nothing is under them.
+        final List<String> bare = new ArrayList<>();
         private final boolean single;
         private int sectionIndex;
         private String sectionTitle;
@@ -363,6 +378,10 @@ public final class IngestFragments {
             sectionPart = shorten(slug(heading.title()), 32);
             int end = end(heading);
             String body = shift(lines.subList(heading.line(), end), level);
+            if (!hasText(body)) {
+                bare.add(heading.title());
+                return container(heading, end);
+            }
             if (!options.split || body.length() <= options.sizeLimit()) {
                 whole(heading, "section", slug(heading.title()), body, level - 1);
                 return 0;
@@ -375,7 +394,10 @@ public final class IngestFragments {
                     Heading sub = subs.get(i);
                     int subEnd = i + 1 < subs.size() ? subs.get(i + 1).line() : end;
                     String subBody = shift(lines.subList(sub.line(), subEnd), level + 1);
-                    if (subBody.length() <= options.sizeLimit()) {
+                    if (!hasText(subBody)) {
+                        bare.add(sub.title());
+                        own += container(sub, subEnd);
+                    } else if (subBody.length() <= options.sizeLimit()) {
                         whole(sub, "subsection", sectionPart + "-" + shorten(slug(sub.title()), 48), subBody, level);
                     } else {
                         own += studiesOrWhole(sub, sub.line() + 1, subEnd, subBody, level);
@@ -413,16 +435,22 @@ public final class IngestFragments {
                         body.append('\n');
                     }
                 }
-                String id = "dex-" + kLower + "-" + sectionPart + "-" + shorten(slug(first.title()), 48);
                 String text = body.toString().replaceAll("\\n+$", "\n");
-                add(new Draft(unique(id, first.title()), first.title(), "study", sectionIndex, sectionTitle, text,
-                        true));
                 assembly.append('\n');
                 if (first.startAttr() != null) {
                     assembly.append(first.startAttr()).append('\n');
                     attrWords += words(first.startAttr()).size();
                 }
-                assembly.append(". ").append(first.title()).append("\n+\ninclude::{topics}/topics/dex/")
+                assembly.append(". ").append(first.title()).append('\n');
+                if (!hasText(text)) {
+                    bare.add(first.title());
+                    own += words(first.title()).size();
+                    continue;
+                }
+                String id = "dex-" + kLower + "-" + sectionPart + "-" + shorten(slug(first.title()), 48);
+                add(new Draft(unique(id, first.title()), first.title(), "study", sectionIndex, sectionTitle, text,
+                        true));
+                assembly.append("+\ninclude::{topics}/topics/dex/")
                         .append(drafts.get(drafts.size() - 1).id().substring("dex-".length()))
                         .append(".adoc[tag=body]\n");
             }
@@ -673,8 +701,52 @@ public final class IngestFragments {
                 "the license of this document is not known; :topic-license: says so until it is confirmed"));
     }
 
+    /// Turn headings that are really text back into text. A PDF can tag every paragraph as a heading, and the
+    /// converter follows the tags. Where the headings carry printed labels, an unlabelled one with nothing under
+    /// it is such a paragraph: it loses its `=` marks and so joins the section before it. Only those marks change.
+    private static List<String> foldText(List<String> lines, String name, List<Finding> findings) {
+        List<Heading> all = headings(lines);
+        if (all.stream().filter(h -> labelled(h.title())).count() < 3) {
+            return lines;
+        }
+        List<String> out = new ArrayList<>(lines);
+        int changed = 0;
+        for (int i = 1; i < all.size(); i++) {
+            Heading h = all.get(i);
+            boolean last = i + 1 == all.size();
+            boolean parent = !last && all.get(i + 1).level() > h.level();
+            // Without its marks a line such as `[note]`, `.x`, `:x:`, `//x`, `+` or `--` is markup, not text.
+            boolean markup = h.title().matches("\\[.*]|[.:/+].*|[^\\p{L}\\p{N}]*");
+            if (!parent && !markup && !labelled(h.title())
+                    && !hasText(join(lines.subList(h.line() + 1, last ? lines.size() : all.get(i + 1).line())))) {
+                out.set(h.line(), h.title());
+                changed++;
+            }
+        }
+        if (changed == 0) {
+            return lines;
+        }
+        findings.add(Finding.warning("heading-is-text", name, changed + " of " + all.size() + " headings have no "
+                + "printed label and nothing under them, so they were read as text of the section before; the "
+                + "converter marks paragraphs as headings when the PDF's tags do, so compare with the PDF"));
+        return List.copyOf(out);
+    }
+
+    /// Whether a heading starts with a punctuated printed label before a capital or a digit: `A. Applicant`,
+    /// `2) Results`, `a. Precision`. `A study was`, `21 CFR 866` and `E. coli` do not.
+    private static boolean labelled(String title) {
+        return title.replaceAll("\\[[^]]*](?=#)|[*_#]", "")
+                .matches("([IVX]+|[A-Za-z]|\\d+(\\.\\d+)*) ?[.)]+ ?[\\p{Lu}\\d].*");
+    }
+
+    /// Whether text holds anything besides headings, comments and blank lines.
+    private static boolean hasText(String text) {
+        return text.lines().anyMatch(l -> !l.isBlank() && !l.startsWith("//") && !HEADING.matcher(l).matches());
+    }
+
     /// When every heading below the title has one level (as Docling writes them), give each the level its printed
-    /// label implies: a Roman numeral keeps the level, a letter goes one deeper, a number two deeper. A heading
+    /// label implies: a Roman numeral keeps the level, a letter goes one deeper, a number two deeper; with no
+    /// Roman numerals a letter keeps the level and a number goes one deeper. A heading
     /// with no label (OCR often drops it) takes the level of the heading before it. Only the `=` marks change.
     private static List<String> relevel(List<String> lines, String name, List<Finding> findings) {
         List<Heading> all = headings(lines);
@@ -698,6 +770,7 @@ public final class IngestFragments {
             return lines;
         }
         List<String> out = new ArrayList<>(lines);
+        int top = kinds[1] > 0 ? 1 : 2;
         int previous = base;
         int changed = 0;
         for (Heading h : candidates) {
@@ -705,7 +778,7 @@ public final class IngestFragments {
             if (kind == 1 && !roman) {
                 kind = 2;
             }
-            int level = kind == 0 ? previous : Math.min(5, base + kind - 1);
+            int level = kind == 0 ? previous : Math.min(5, base + kind - top);
             previous = level;
             if (level != h.level()) {
                 out.set(h.line(), "=".repeat(level) + " " + h.title());

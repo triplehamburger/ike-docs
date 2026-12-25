@@ -523,12 +523,21 @@ over the limit at its top-level numbered items; a small item merges into the
 one before it. A fragment that cannot be split further is kept whole and noted
 in its `:topic-notes:`.
 
+No fragment has an empty body. Where the headings carry printed labels (`A.`,
+`1)`, `a.`), an unlabelled heading with nothing under it is a paragraph the
+converter took for a heading; it loses its `=` marks and joins the section
+before it, and the run reports the count as the warning `heading-is-text`. Any
+other heading or numbered item with nothing under it stays in the assembly and
+gets no fragment, reported as the note `heading-without-text`. A document with
+headings but no text at all is an error, `no-text`.
+
 The `{document}` part of an id is the 510(k) number, the GUDID primary DI
 number, `ike.fragments.documentId`, or the document title, in that order. The
 heading level to split on is chosen from the headings unless
 `ike.fragments.sectionLevel` is set. A document with a title and no sections is
 one fragment. When every heading has one level (as Docling writes them), levels
-are inferred from the printed labels.
+are inferred from the printed labels; with no Roman numerals present a letter
+keeps the level and a number goes one deeper.
 
 The goal fails, and writes no fragment, when no document id or sections can be
 found, when a heading sits above the split level between sections, or when the

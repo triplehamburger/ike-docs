@@ -407,6 +407,85 @@ class IngestFragmentsTest {
                 .doesNotContain("unsafe-directive");
     }
 
+    /// Every paragraph a heading, as the converter writes a PDF whose tags say so.
+    private static final String ALL_HEADINGS = "= REVIEW MEMORANDUM\n\n== A. 510(k) Number:\n\n== k777777\n\n"
+            + "== B. Applicant:\n\n== Acme\n\n== E. coli Division\n\n== C. Results:\n\n== 1. Precision:\n\n"
+            + "== A study was done.\n\n== 2. Linearity:\n\n== D. Conclusion:\n\n== 21 CFR 866 applies.\n";
+
+    @Test
+    void aParagraphTheConverterMadeAHeadingBecomesTextOfTheSectionBeforeIt() throws Exception {
+        IngestFragments.Result r = IngestFragments.run(write("k.adoc", ALL_HEADINGS),
+                IngestFragments.Options.defaults());
+
+        assertThat(r.report().hasErrors()).as(checks(r)).isFalse();
+        assertThat(checks(r)).contains("heading-is-text").contains("levels-inferred");
+        assertThat(r.fragments()).extracting(IngestFragments.Fragment::id).containsExactly("dex-k777777-510-k-number",
+                "dex-k777777-applicant", "dex-k777777-results", "dex-k777777-conclusion");
+        assertThat(r.fragments().get(0).content()).endsWith("\n= A. 510(k) Number:\n\nk777777\n");
+        assertThat(r.fragments().get(1).content()).endsWith("\n= B. Applicant:\n\nAcme\n\nE. coli Division\n");
+        assertThat(r.fragments().get(2).content()).contains("\n== 1. Precision:\n\nA study was done.\n");
+        assertThat(r.fragments().get(3).content()).endsWith("\n= D. Conclusion:\n\n21 CFR 866 applies.\n");
+        assertThat(r.assembly()).contains("k777777-510-k-number.adoc[leveloffset=+1]");
+    }
+
+    @Test
+    void aHeadingWithNothingUnderItStaysInTheAssemblyAndGetsNoFragment() throws Exception {
+        String text = "510(k) Number: K777777\n\n== One\n\ntext\n\n== Two\n\n// a comment\n\n== Three\n\n=== Part\n\n"
+                + "== Four\n\nmore\n";
+
+        IngestFragments.Result r = IngestFragments.run(write("k.adoc", text), IngestFragments.Options.defaults());
+
+        assertThat(r.report().hasErrors()).as(checks(r)).isFalse();
+        assertThat(checks(r)).contains("heading-without-text").doesNotContain("heading-is-text");
+        assertThat(r.fragments()).extracting(IngestFragments.Fragment::title).containsExactly("One", "Four");
+        assertThat(r.assembly()).contains("\n== Two\n\n// a comment\n\n== Three\n\n=== Part\n\ninclude::");
+    }
+
+    @Test
+    void anEmptySubsectionOrStudyOfASplitSectionGetsNoFragment() throws Exception {
+        String text = "510(k) Number: K777777\n\n== I Background:\n\ntext\n\n== II Performance:\n\n=== A Empty:\n\n"
+                + "=== B Studies:\n\n. Precision:\n. Linearity:\n" + filler(500) + "\n\n. Reactivity:\n" + filler(600) + "\n";
+
+        IngestFragments.Result r = IngestFragments.run(write("k.adoc", text), IngestFragments.Options.defaults());
+
+        assertThat(r.report().hasErrors()).as(checks(r)).isFalse();
+        assertThat(r.fragments()).extracting(IngestFragments.Fragment::title)
+                .containsExactly("I Background:", "Linearity:", "Reactivity:");
+        assertThat(r.assembly()).contains("\n=== A Empty:\n").contains("\n. Precision:\n\n. Linearity:\n+\ninclude::");
+    }
+
+    @Test
+    void aHeadingThatWouldTurnIntoMarkupIsKeptAsAHeading() throws Exception {
+        for (String title : new String[] {"[Not applicable]", ".hidden title", ":attr: value", "// gone"}) {
+            IngestFragments.Result r = IngestFragments.run(write("k.adoc", ALL_HEADINGS.replace("== Acme", "== " + title)),
+                    IngestFragments.Options.defaults());
+
+            assertThat(r.report().hasErrors()).as(title + ": " + checks(r)).isFalse();
+            assertThat(r.assembly() + r.fragments().get(1).content()).as(title).contains("= " + title + "\n");
+        }
+        // `--` alone would open a block and swallow what follows; it stops the split as before.
+        assertThat(checks(IngestFragments.run(write("k.adoc", ALL_HEADINGS.replace("== Acme", "== --")),
+                IngestFragments.Options.defaults()))).contains("slug-empty");
+    }
+
+    @Test
+    void aDocumentOfHeadingsOnlyIsAnError() throws Exception {
+        IngestFragments.Result r = IngestFragments.run(write("k.adoc", "510(k) Number: K777777\n\n== One\n\n== Two\n"),
+                IngestFragments.Options.defaults());
+
+        assertThat(checks(r)).isEqualTo("citation-url-derived,no-text");
+        assertThat(r.fragments()).isEmpty();
+    }
+
+    @Test
+    void aDirectiveMarkedAsAHeadingIsRejectedOnceItIsText() throws Exception {
+        IngestFragments.Result r = IngestFragments.run(write("k.adoc",
+                ALL_HEADINGS.replace("== Acme", "== include::/etc/hosts[]")), IngestFragments.Options.defaults());
+
+        assertThat(checks(r)).contains("unsafe-directive");
+        assertThat(r.fragments()).isEmpty();
+    }
+
     @Test
     void theSlugDropsTheLabelLongQualifiersAndPunctuation() {
         assertThat(IngestFragments.slug("I Background Information:")).isEqualTo("background-information");
